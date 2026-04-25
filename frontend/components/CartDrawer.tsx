@@ -4,13 +4,7 @@ import { useEffect } from 'react'
 import Link from 'next/link'
 import BookCover from './BookCover'
 import { useCart } from '@/lib/cart'
-
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'
-
-function coverUrl(path: string | undefined | null): string {
-  if (!path || path.startsWith('http')) return path || ''
-  return `${API_BASE}${path.startsWith('/') ? '' : '/'}${path}`
-}
+import { publicUploadUrl } from '@/lib/publicUrl'
 
 interface CartDrawerProps {
   open: boolean
@@ -104,7 +98,7 @@ export default function CartDrawer({
                 >
                   <div className="w-14 h-18 rounded-lg overflow-hidden flex-shrink-0 bg-slate-100 dark:bg-slate-700">
                     <BookCover
-                      src={coverUrl(item.thumbnail_url)}
+                      src={publicUploadUrl(item.thumbnail_url)}
                       alt={item.title}
                       className="w-full h-full object-cover"
                       title={item.title}

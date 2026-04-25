@@ -24,14 +24,8 @@ import {
 } from '@/lib/api'
 import { Card, CardBody, CardHeader, ErrorBanner, Modal, PageHeader, Pill, PrimaryButton, SecondaryButton } from '@/components/staff/StaffUI'
 import { PAGINATION_PAGE_SIZE } from '@/lib/constants'
+import { publicUploadUrl } from '@/lib/publicUrl'
 import Image from 'next/image'
-
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'
-
-function coverUrl(path: string | undefined): string {
-  if (!path) return ''
-  return `${API_BASE}${path.startsWith('/') ? '' : '/'}${path}`
-}
 
 type LayoutMode = 'grid' | 'list' | 'detail'
 
@@ -1027,7 +1021,7 @@ export default function StaffBooksPage() {
                     <div className="aspect-[3/4] relative bg-slate-100 dark:bg-slate-700">
                       {b.cover_image ? (
                         <Image
-                          src={coverUrl(b.cover_image)}
+                          src={publicUploadUrl(b.cover_image)}
                           alt={b.title}
                           fill
                           className="object-cover"
@@ -1114,7 +1108,7 @@ export default function StaffBooksPage() {
                     >
                       <div className="w-16 h-20 relative flex-shrink-0 bg-slate-100 dark:bg-slate-700 rounded-lg overflow-hidden">
                         {b.cover_image ? (
-                          <Image src={coverUrl(b.cover_image)} alt={b.title} fill className="object-cover" unoptimized />
+                          <Image src={publicUploadUrl(b.cover_image)} alt={b.title} fill className="object-cover" unoptimized />
                         ) : (
                           <div className="absolute inset-0 flex items-center justify-center text-slate-400 dark:text-slate-500">
                             <svg className="w-8 h-8" fill="currentColor" viewBox="0 0 20 20">
@@ -1184,7 +1178,7 @@ export default function StaffBooksPage() {
                     >
                       <div className="w-32 h-44 relative flex-shrink-0 bg-slate-100 dark:bg-slate-700 rounded-xl overflow-hidden">
                         {b.cover_image ? (
-                          <Image src={coverUrl(b.cover_image)} alt={b.title} fill className="object-cover" unoptimized />
+                          <Image src={publicUploadUrl(b.cover_image)} alt={b.title} fill className="object-cover" unoptimized />
                         ) : (
                           <div className="absolute inset-0 flex items-center justify-center text-slate-400 dark:text-slate-500">
                             <svg className="w-12 h-12" fill="currentColor" viewBox="0 0 20 20">
@@ -2080,7 +2074,7 @@ export default function StaffBooksPage() {
                       <div className="space-y-3">
                         <div className="flex items-center justify-center min-h-[8rem]">
                           <img
-                            src={`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'}${String(selected.cover_image).startsWith('/') ? '' : '/'}${selected.cover_image}`}
+                            src={publicUploadUrl(selected.cover_image)}
                             alt="Current cover"
                             loading="lazy"
                             className="h-32 w-auto rounded-xl object-cover max-w-full"
@@ -2677,7 +2671,7 @@ export default function StaffBooksPage() {
                     {selected.file_url ? (
                       <div className="border-2 border-emerald-200 dark:border-emerald-800 rounded-xl overflow-hidden bg-slate-50 dark:bg-slate-700/50">
                         <iframe
-                          src={`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'}${selected.file_url}#toolbar=0`}
+                          src={`${publicUploadUrl(selected.file_url)}#toolbar=0`}
                           className="w-full h-[500px]"
                           title="Current PDF"
                         />
@@ -2736,7 +2730,7 @@ export default function StaffBooksPage() {
                         <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 mt-2">Version: {selected.version || 'v1'}</p>
                       </div>
                       <a
-                        href={`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'}${selected.file_url}`}
+                        href={publicUploadUrl(selected.file_url)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="block w-full px-4 py-2 rounded-xl bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 text-slate-800 dark:text-slate-200 text-xs font-extrabold hover:bg-slate-50 dark:hover:bg-slate-600 text-center"

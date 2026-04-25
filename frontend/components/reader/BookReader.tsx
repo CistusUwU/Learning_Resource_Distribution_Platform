@@ -26,7 +26,7 @@ export interface BookReaderProps {
   goPrev: () => void
   /** Whether in fullscreen mode */
   isFullscreen?: boolean
-  /** Zoom level 50-300 (100 = actual size), normal mode only */
+  /** Zoom 50–300; chế độ Sách (không fullscreen): 100 = cỡ thật theo PDF (điểm) */
   zoomLevel?: number
   /** Fullscreen zoom multiplier (1 = fit-to-screen), Ctrl+scroll */
   fullscreenZoom?: number

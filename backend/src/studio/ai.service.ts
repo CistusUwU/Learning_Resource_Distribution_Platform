@@ -1,5 +1,5 @@
-import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
-import { isStudioMockFallbackAllowed } from './studio-env';
+import { Injectable, Logger } from '@nestjs/common';
+import type { MindMapData } from './pdf-outline.service';
 
 export interface FlashcardItem {
   id: string;
@@ -19,43 +19,344 @@ export interface QuizItem {
 @Injectable()
 export class AiService {
   private readonly logger = new Logger(AiService.name);
-  private readonly gradioApiUrl = process.env.GRADIO_API_URL;
-  private static readonly REQUEST_TIMEOUT_MS = 120_000;
-  private static readonly GO_NEXT_TIMEOUT_MS = 30_000;
-  private static readonly MAX_FLASHCARDS = 15;
+  private readonly gradioApiUrl = process.env.GRADIO_API_URL?.trim();
+  /** Flashcard / quiz / mindmap: chờ queue + SSE (Gradio cold start có thể > 2 phút). */
+  private static readonly GRADIO_CALL_TIMEOUT_MS = AiService.parseEnvTimeoutMs(
+    process.env.GRADIO_CALL_TIMEOUT_MS,
+    240_000,
+  );
+  private static readonly GRADIO_GO_NEXT_TIMEOUT_MS = AiService.parseEnvTimeoutMs(
+    process.env.GRADIO_GO_NEXT_TIMEOUT_MS,
+    90_000,
+  );
+  /**
+   * Chat POST: chờ event_id (queue trên Space có thể lâu).
+   * Mặc định 120s — đồng bộ gợi ý trong .env.example.
+   */
+  private static readonly GRADIO_CHAT_POST_TIMEOUT_MS = AiService.parseEnvTimeoutMs(
+    process.env.GRADIO_CHAT_POST_TIMEOUT_MS,
+    120_000,
+  );
+  /**
+   * Chat SSE: chờ model stream xong.
+   * Mặc định 300s — LLM trên Hugging Face / gradio.live thường > 60s; phải < HTTP_REQUEST_TIMEOUT_MS.
+   */
+  private static readonly GRADIO_CHAT_SSE_TIMEOUT_MS = AiService.parseEnvTimeoutMs(
+    process.env.GRADIO_CHAT_SSE_TIMEOUT_MS,
+    300_000,
+  );
+  /**
+   * Tổng thời gian thử handle_chat + handle_chat_1.
+   * Mặc định 660s — đủ ~2 lượt POST+SSE (Space có thể trả chậm / thử sai tên API); HTTP_REQUEST_TIMEOUT_MS nên ≥ giá trị này.
+   */
+  private static readonly GRADIO_CHAT_TOTAL_TIMEOUT_MS = AiService.parseEnvTimeoutMs(
+    process.env.GRADIO_CHAT_TOTAL_TIMEOUT_MS,
+    660_000,
+  );
 
-  async generateFlashcards(bookId: number, fileUrl: string, count = 10): Promise<{ cards: FlashcardItem[] }> {
-    const fallback = this.mockFlashcards(`Giáo trình #${bookId}`).slice(0, Math.max(1, count));
+  private static parseEnvTimeoutMs(raw: string | undefined, fallbackMs: number): number {
+    if (raw == null || String(raw).trim() === '') {
+      return fallbackMs;
+    }
+    const n = parseInt(String(raw), 10);
+    return Number.isFinite(n) && n >= 5_000 ? n : fallbackMs;
+  }
+
+  /** FileData cho Gradio — `file_url` là HTTPS public (Supabase Storage, Cloudinary, …). */
+  private buildGradioFileDataFromPublicUrl(fileUrl: string): Record<string, unknown> {
+    let origName = 'document.pdf';
+    try {
+      const last = new URL(fileUrl).pathname.split('/').filter(Boolean).pop();
+      if (last && /\.pdf$/i.test(last)) origName = last;
+    } catch {
+      /* ignore */
+    }
+    return {
+      path: fileUrl,
+      url: fileUrl,
+      orig_name: origName,
+      mime_type: 'application/pdf',
+      is_stream: false,
+      meta: { _type: 'gradio.FileData' },
+    };
+  }
+
+  /**
+   * POST + SSE; thử /gradio_api/call rồi /call.
+   * Truyền URL public — Gradio tự tải file.
+   */
+  async callGradioApi(apiName: string, fileUrl: string, sseDebugLabel?: 'mindmap'): Promise<unknown[]> {
+    const filePayload = this.buildGradioFileDataFromPublicUrl(fileUrl);
+    return this.callGradioApiWithData(apiName, { data: [filePayload] }, AiService.GRADIO_CALL_TIMEOUT_MS, sseDebugLabel);
+  }
+
+  /** Gọi API Gradio không kèm file (vd. go_next). */
+  async callGradioApiNoFile(apiName: string): Promise<unknown[]> {
+    return this.callGradioApiWithData(apiName, { data: [] }, AiService.GRADIO_GO_NEXT_TIMEOUT_MS);
+  }
+
+  private async callGradioApiWithData(
+    apiName: string,
+    requestBody: { data: unknown[] },
+    timeoutMs: number,
+    sseDebugLabel?: 'mindmap',
+  ): Promise<unknown[]> {
+    const base = this.getGradioBaseUrl();
+    const prefixes = this.gradioCallPrefixes(base);
+    const deadline = Date.now() + timeoutMs;
+    let lastError: Error | null = null;
+
+    for (const prefix of prefixes) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs < 3_000) {
+        this.logger.warn(
+          `Gradio bỏ qua ${prefix}/${apiName}: chỉ còn ${remainingMs}ms sau lỗi/thử trước — tăng GRADIO_CALL_TIMEOUT_MS hoặc GRADIO_GO_NEXT_TIMEOUT_MS.`,
+        );
+        break;
+      }
+
+      const controller = new AbortController();
+      const attemptTimeout = setTimeout(() => controller.abort(), remainingMs);
+      try {
+        const initUrl = `${prefix}/${apiName}`;
+
+        const initResponse = await fetch(initUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(requestBody),
+          signal: controller.signal,
+        });
+
+        if (!initResponse.ok) {
+          throw new Error(`POST ${apiName} HTTP ${initResponse.status}`);
+        }
+
+        const initJson: unknown = await initResponse.json();
+        const eventId =
+          typeof initJson === 'object' && initJson !== null && 'event_id' in initJson
+            ? (initJson as { event_id?: unknown }).event_id
+            : undefined;
+        if (typeof eventId !== 'string' || !eventId) {
+          throw new Error('Gradio response missing event_id');
+        }
+
+        const sseUrl = `${prefix}/${apiName}/${eventId}`;
+        const sseResponse = await fetch(sseUrl, {
+          headers: { Accept: 'text/event-stream' },
+          signal: controller.signal,
+        });
+        if (!sseResponse.ok) {
+          throw new Error(`SSE ${apiName} HTTP ${sseResponse.status}`);
+        }
+        const text = await sseResponse.text();
+        if (sseDebugLabel === 'mindmap') {
+          this.logger.log(`[Mindmap SSE] Length: ${text.length}`);
+          const preview = text.length > 300 ? `${text.slice(0, 300)}…` : text;
+          this.logger.log(`[Mindmap SSE] First 300 chars: ${preview.replace(/\r?\n/g, ' ')}`);
+          if (text.includes('event: error')) {
+            const errMatch = text.match(/event:\s*error\s*(?:\r?\n)\s*data:\s*(.+)/i);
+            this.logger.warn(`[Mindmap] Gradio error event raw: ${errMatch?.[1]?.slice(0, 500) ?? '(unparsed)'}`);
+          }
+        }
+        return this.parseGradioSseResultArray(text, apiName);
+      } catch (err) {
+        const e = err as Error & { cause?: unknown };
+        if (e.message.includes('Gradio SSE error')) {
+          throw e;
+        }
+        lastError = e;
+        const causeStr = e.cause != null ? ` [cause: ${String(e.cause)}]` : '';
+        this.logger.warn(`Gradio try ${prefix}/${apiName}: ${e.message}${causeStr}`);
+      } finally {
+        clearTimeout(attemptTimeout);
+      }
+    }
+
+    throw lastError ?? new Error('Gradio call failed for all paths');
+  }
+
+  private getGradioBaseUrl(): string {
     if (!this.gradioApiUrl) {
-      if (!isStudioMockFallbackAllowed()) {
-        throw new ServiceUnavailableException(
-          'Chưa cấu hình GRADIO_API_URL. Studio cần dịch vụ Gradio để tạo flashcard từ PDF thật.',
+      throw new Error('GRADIO_API_URL is not configured.');
+    }
+    return this.gradioApiUrl.replace(/\/+$/, '');
+  }
+
+  /** gradio.live / hf.space thường chỉ có `/gradio_api/call` — `/call` trả 404, bỏ qua để khỏi lãng phí slot tổng timeout. */
+  private gradioCallPrefixes(base: string): string[] {
+    const b = base.toLowerCase();
+    if (b.includes('gradio.live') || b.includes('hf.space') || b.includes('huggingface.co')) {
+      return [`${base}/gradio_api/call`];
+    }
+    return [`${base}/gradio_api/call`, `${base}/call`];
+  }
+
+  /** Chuẩn hóa payload `data:` sau event Gradio — đôi khi bọc trong object. */
+  private normalizeGradioSseDataArray(parsed: unknown): unknown[] | null {
+    if (Array.isArray(parsed)) {
+      return parsed;
+    }
+    if (parsed && typeof parsed === 'object') {
+      const o = parsed as Record<string, unknown>;
+      if (Array.isArray(o.data)) {
+        return o.data as unknown[];
+      }
+      const out = o.output;
+      if (Array.isArray(out)) {
+        return out as unknown[];
+      }
+      if (out && typeof out === 'object' && Array.isArray((out as Record<string, unknown>).data)) {
+        return (out as Record<string, unknown>).data as unknown[];
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Ưu tiên mảng JSON ngay sau `event: complete` (chuẩn Gradio).
+   * `event: error` → ném lỗi rõ (thường do handler Python hoặc PDF không tải được).
+   */
+  private parseGradioSseResultArray(sseBody: string, apiName: string): unknown[] {
+    const lines = sseBody.split(/\r?\n/);
+    let lastArray: unknown[] | null = null;
+    let lastEvent: string | null = null;
+
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line) {
+        continue;
+      }
+      if (line.startsWith('event:')) {
+        lastEvent = line.slice(6).trim().toLowerCase();
+        continue;
+      }
+      if (!line.startsWith('data:')) {
+        lastEvent = null;
+        continue;
+      }
+      const payload = line.slice(5).trimStart();
+      if (!payload || payload === 'COMPLETE' || payload === '"COMPLETE"') {
+        lastEvent = null;
+        continue;
+      }
+
+      if (lastEvent === 'error') {
+        let detail = payload;
+        try {
+          const p: unknown = JSON.parse(payload);
+          if (p == null) {
+            detail = '(null — thường là exception trên space; xem log Python/Gradio)';
+          } else if (typeof p === 'string') {
+            detail = p;
+          } else if (typeof p === 'object' && p !== null && 'message' in p) {
+            detail = String((p as { message: unknown }).message);
+          } else {
+            detail = JSON.stringify(p);
+          }
+        } catch {
+          // giữ nguyên payload thô
+        }
+        throw new Error(
+          `Gradio SSE error (${apiName}): ${detail}. Kiểm tra URL PDF (HTTPS public), handler Python và log space.`,
         );
       }
-      return { cards: fallback };
+
+      try {
+        const parsed: unknown = JSON.parse(payload);
+        const asArray = this.normalizeGradioSseDataArray(parsed);
+        if (asArray) {
+          lastArray = asArray;
+          if (lastEvent === 'complete') {
+            return asArray;
+          }
+        }
+      } catch {
+        // ignore
+      }
+      lastEvent = null;
+    }
+
+    if (lastArray) {
+      return lastArray;
+    }
+
+    const preview = sseBody.length > 400 ? `${sseBody.slice(0, 400)}…` : sseBody;
+    this.logger.warn(`Gradio SSE ${apiName} không parse được mảng kết quả. Đầu stream: ${preview.replace(/\s+/g, ' ')}`);
+    throw new Error('No JSON array result in Gradio SSE stream');
+  }
+
+  async generateFlashcards(
+    bookId: number,
+    fileUrl: string,
+    count = 10,
+    /** Gọi khi mỗi thẻ sẵn sàng (SSE / UI) — trước đây chỉ gọi sau khi toàn bộ Gradio xong nên client trông như treo. */
+    onCard?: (card: FlashcardItem, current: number, total: number) => void,
+  ): Promise<{ cards: FlashcardItem[]; source: 'gradio' | 'mock' }> {
+    const fallback = this.mockFlashcards(`Giáo trình #${bookId}`).slice(0, Math.max(1, count));
+    const emitDeck = (deck: FlashcardItem[]) => {
+      const n = deck.length;
+      deck.forEach((c, i) => onCard?.(c, i + 1, n));
+    };
+    if (!this.gradioApiUrl) {
+      this.logger.warn(`Flashcards: GRADIO_API_URL missing, mock fallback (book ${bookId}).`);
+      emitDeck(fallback);
+      return { cards: fallback, source: 'mock' };
     }
 
     try {
-      const cards = await this.collectFlashcards(fileUrl, count);
+      const data = await this.callGradioApi('handle_create_flashcards', fileUrl);
+      if (!Array.isArray(data)) {
+        emitDeck(fallback);
+        return { cards: fallback, source: 'mock' };
+      }
+
+      const statusText = typeof data[0] === 'string' ? data[0] : '';
+      const match = statusText.match(/(\d+)\s*thẻ/i);
+      let total = match ? parseInt(match[1], 10) : 5;
+      total = Math.min(Math.max(total, 1), 15, Math.max(1, count));
+
+      const cards: FlashcardItem[] = [];
+      const firstHtml = typeof data[1] === 'string' ? data[1] : '';
+      const first = this.parseFlashcardHtmlSingle(firstHtml);
+      if (first) {
+        const item = { id: '1', front: first.front, back: first.back };
+        cards.push(item);
+        onCard?.(item, 1, total);
+      }
+
+      for (let i = 2; i <= total; i += 1) {
+        try {
+          const nextData = await this.callGradioApiNoFile('go_next');
+          const html =
+            typeof nextData[0] === 'string'
+              ? nextData[0]
+              : typeof nextData[1] === 'string'
+                ? nextData[1]
+                : '';
+          const card = this.parseFlashcardHtmlSingle(html);
+          if (card) {
+            const item = { id: String(i), front: card.front, back: card.back };
+            cards.push(item);
+            onCard?.(item, i, total);
+          }
+        } catch (e) {
+          this.logger.warn(`go_next thẻ ${i} thất bại: ${(e as Error).message}`);
+          break;
+        }
+      }
+
       if (cards.length > 0) {
-        return { cards };
+        return { cards, source: 'gradio' };
       }
-      this.logger.warn(`Flashcard HTML parse failed for book ${bookId}, fallback mock.`);
-      if (!isStudioMockFallbackAllowed()) {
-        throw new ServiceUnavailableException(
-          `Không đọc được flashcard từ Gradio (giáo trình #${bookId}). Kiểm tra định dạng HTML / API handle_create_flashcards, go_next.`,
-        );
-      }
-      return { cards: fallback };
+      this.logger.warn(
+        `Flashcard không parse được (book ${bookId}). Status: ${statusText.slice(0, 80)}… — fallback mock.`,
+      );
+      emitDeck(fallback);
+      return { cards: fallback, source: 'mock' };
     } catch (error) {
-      if (error instanceof ServiceUnavailableException) throw error;
       this.logger.warn(`Gradio flashcards failed for book ${bookId}, fallback mock: ${(error as Error).message}`);
-      if (!isStudioMockFallbackAllowed()) {
-        throw new ServiceUnavailableException(
-          `Gradio flashcard lỗi (giáo trình #${bookId}): ${(error as Error).message}`,
-        );
-      }
-      return { cards: fallback };
+      emitDeck(fallback);
+      return { cards: fallback, source: 'mock' };
     }
   }
 
@@ -64,75 +365,107 @@ export class AiService {
     fileUrl: string,
     count = 10,
     onCard?: (card: FlashcardItem, current: number, total: number) => void,
-  ): Promise<{ cards: FlashcardItem[] }> {
-    const fallback = this.mockFlashcards(`Giáo trình #${bookId}`).slice(0, Math.max(1, count));
-    if (!this.gradioApiUrl) {
-      if (!isStudioMockFallbackAllowed()) {
-        throw new ServiceUnavailableException(
-          'Chưa cấu hình GRADIO_API_URL. Studio cần dịch vụ Gradio để tạo flashcard từ PDF thật.',
-        );
-      }
-      fallback.forEach((card, idx) => onCard?.(card, idx + 1, fallback.length));
-      return { cards: fallback };
-    }
-    try {
-      const cards = await this.collectFlashcards(fileUrl, count, onCard);
-      if (cards.length > 0) return { cards };
-      if (!isStudioMockFallbackAllowed()) {
-        throw new ServiceUnavailableException(
-          `Không đọc được flashcard từ Gradio (giáo trình #${bookId}). Kiểm tra API và HTML trả về.`,
-        );
-      }
-      fallback.forEach((card, idx) => onCard?.(card, idx + 1, fallback.length));
-      return { cards: fallback };
-    } catch (err) {
-      if (err instanceof ServiceUnavailableException) throw err;
-      if (!isStudioMockFallbackAllowed()) {
-        throw new ServiceUnavailableException(
-          `Gradio flashcard lỗi (giáo trình #${bookId}): ${(err as Error).message}`,
-        );
-      }
-      fallback.forEach((card, idx) => onCard?.(card, idx + 1, fallback.length));
-      return { cards: fallback };
-    }
+  ): Promise<{ cards: FlashcardItem[]; source: 'gradio' | 'mock' }> {
+    return this.generateFlashcards(bookId, fileUrl, count, onCard);
   }
 
-  private async collectFlashcards(
-    fileUrl: string,
-    count: number,
-    onCard?: (card: FlashcardItem, current: number, total: number) => void,
-  ): Promise<FlashcardItem[]> {
-    const data = await this.callGradioApi('handle_create_flashcards', fileUrl);
-    const status = typeof data?.[0] === 'string' ? data[0] : '';
-    const firstHtml = typeof data?.[1] === 'string' ? data[1] : '';
-    const totalFromStatus = this.parseFlashcardCountFromStatus(status);
-    const expectedCount = Math.min(
-      Math.max(1, Math.min(totalFromStatus || 1, count)),
-      AiService.MAX_FLASHCARDS,
-    );
+  /**
+   * Gradio 3–5: Radio có thể là { label, choices } hoặc bọc { value: {...} }, choices là string[] hoặc object[].
+   */
+  private tryParseGradioQuizRow(raw: unknown): { question: string; options: string[] } | null {
+    if (raw == null) return null;
 
-    const cards: FlashcardItem[] = [];
-    const firstCard = this.parseFlashcardHtml(firstHtml);
-    if (firstCard) {
-      const card = { id: 'fc-1', front: firstCard.front, back: firstCard.back };
-      cards.push(card);
-      onCard?.(card, 1, expectedCount);
+    let o: Record<string, unknown> | null = null;
+    if (typeof raw === 'string') {
+      const t = raw.trim();
+      if (!t.startsWith('{') && !t.startsWith('[')) return null;
+      try {
+        const parsed: unknown = JSON.parse(t);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          o = parsed as Record<string, unknown>;
+        } else {
+          return null;
+        }
+      } catch {
+        return null;
+      }
+    } else if (typeof raw === 'object' && !Array.isArray(raw)) {
+      o = raw as Record<string, unknown>;
+    } else {
+      return null;
     }
 
-    for (let i = cards.length; i < expectedCount; i += 1) {
-      const nextData = await this.callGradioApi('go_next', undefined, [], AiService.GO_NEXT_TIMEOUT_MS);
-      const nextHtml = typeof nextData?.[0] === 'string' ? nextData[0] : '';
-      const nextCard = this.parseFlashcardHtml(nextHtml);
-      if (!nextCard) break;
-      const card = {
-        id: `fc-${cards.length + 1}`,
-        front: nextCard.front,
-        back: nextCard.back,
-      };
-      cards.push(card);
-      onCard?.(card, cards.length, expectedCount);
+    if (o.visible === false) return null;
+
+    const inner = o.value;
+    if (inner && typeof inner === 'object' && !Array.isArray(inner)) {
+      o = { ...o, ...(inner as Record<string, unknown>) };
     }
-    return cards;
+    const props = o.props;
+    if (props && typeof props === 'object' && !Array.isArray(props)) {
+      o = { ...o, ...(props as Record<string, unknown>) };
+    }
+
+    const rawLabel =
+      (typeof o.label === 'string' && o.label) ||
+      (typeof o.title === 'string' && o.title) ||
+      (typeof o.question === 'string' && o.question) ||
+      '';
+    const question = rawLabel.replace(/^Câu\s*\d+[:.]\s*/i, '').trim();
+    if (!question) return null;
+
+    const choicesRaw = o.choices ?? o.options;
+    const options: string[] = [];
+    const pushChoiceText = (c: unknown) => {
+      if (typeof c === 'string' && c.trim()) {
+        options.push(c.trim());
+        return;
+      }
+      if (typeof c === 'number' && Number.isFinite(c)) {
+        options.push(String(c));
+        return;
+      }
+      // Gradio: tuple [label, value] hoặc mảng chỉ chuỗi — typeof [] === 'object' nên phải xử lý Array trước object thường.
+      if (Array.isArray(c)) {
+        const texts = c
+          .map((x) => (typeof x === 'string' ? x.trim() : typeof x === 'number' ? String(x) : ''))
+          .filter(Boolean);
+        if (texts.length > 0) {
+          options.push(texts[0] ?? texts.join(' '));
+        }
+        return;
+      }
+      if (c && typeof c === 'object') {
+        const r = c as Record<string, unknown>;
+        const s =
+          (typeof r.label === 'string' && r.label) ||
+          (typeof r.value === 'string' && r.value) ||
+          (typeof r.text === 'string' && r.text) ||
+          (typeof r.name === 'string' && r.name) ||
+          '';
+        if (s.trim()) options.push(s.trim());
+      }
+    };
+
+    if (Array.isArray(choicesRaw)) {
+      for (const c of choicesRaw) {
+        pushChoiceText(c);
+      }
+    } else if (choicesRaw && typeof choicesRaw === 'object' && !Array.isArray(choicesRaw)) {
+      for (const v of Object.values(choicesRaw as Record<string, unknown>)) {
+        pushChoiceText(v);
+      }
+    } else if (typeof choicesRaw === 'string' && choicesRaw.trim()) {
+      options.push(
+        ...choicesRaw
+          .split(/\r?\n+/)
+          .map((s) => s.trim())
+          .filter(Boolean),
+      );
+    }
+
+    if (options.length === 0) return null;
+    return { question, options };
   }
 
   async generateQuiz(
@@ -140,304 +473,593 @@ export class AiService {
     fileUrl: string,
     count: number,
     type: 'multiple_choice' | 'essay',
-  ): Promise<{ questions: QuizItem[] }> {
+  ): Promise<{ questions: QuizItem[]; source: 'gradio' | 'mock' }> {
     const fallback = this.mockQuiz(`Giáo trình #${bookId}`, count, type);
     if (!this.gradioApiUrl) {
-      if (!isStudioMockFallbackAllowed()) {
-        throw new ServiceUnavailableException(
-          'Chưa cấu hình GRADIO_API_URL. Studio cần Gradio để tạo đề từ PDF thật.',
-        );
-      }
-      return { questions: fallback };
+      this.logger.warn(`Quiz: GRADIO_API_URL missing, mock fallback (book ${bookId}).`);
+      return { questions: fallback, source: 'mock' };
     }
 
     try {
       const data = await this.callGradioApi('handle_create_quiz', fileUrl);
-      const updates = Array.isArray(data) ? data.slice(1, 11) : [];
-      const parsedQuestions = updates
-        .map((item, idx) => {
-          if (!item || typeof item !== 'object') return null;
-          const rawLabel = typeof (item as { label?: unknown }).label === 'string' ? (item as { label: string }).label : '';
-          const question = rawLabel.replace(/^Câu \d+:\s*/i, '').trim();
-          const choices = Array.isArray((item as { choices?: unknown[] }).choices)
-            ? (item as { choices: unknown[] }).choices.filter((choice): choice is string => typeof choice === 'string')
-            : [];
-          if (!question) return null;
-          return {
-            id: `q-${idx + 1}`,
-            question,
-            type,
-            options: type === 'multiple_choice' ? choices : undefined,
-            answer: '',
-          } as QuizItem;
-        })
-        .filter((item) => Boolean(item))
-        .slice(0, Math.max(1, count));
+      if (!Array.isArray(data)) {
+        return { questions: fallback, source: 'mock' };
+      }
 
-      if (parsedQuestions.length > 0) {
-        return { questions: parsedQuestions };
+      if (type !== 'multiple_choice') {
+        this.logger.warn(`Quiz essay: Gradio chỉ trả Radio TN — mock (book ${bookId}).`);
+        return { questions: fallback, source: 'mock' };
       }
-      this.logger.warn(`Quiz parse failed for book ${bookId}, fallback mock.`);
-      if (!isStudioMockFallbackAllowed()) {
-        throw new ServiceUnavailableException(
-          `Không parse được câu hỏi từ Gradio (giáo trình #${bookId}). Kiểm tra handle_create_quiz và định dạng label/choices.`,
-        );
+
+      const parsedQuestions: QuizItem[] = [];
+
+      const pushRow = (row: { question: string; options: string[] }) => {
+        if (parsedQuestions.length >= count) return;
+        parsedQuestions.push({
+          id: String(parsedQuestions.length + 1),
+          question: row.question,
+          type: 'multiple_choice',
+          options: row.options,
+          answer: '',
+        });
+      };
+
+      for (const el of data) {
+        if (parsedQuestions.length >= count) break;
+        if (el && typeof el === 'object' && !Array.isArray(el)) {
+          const nested = (el as Record<string, unknown>).questions;
+          if (Array.isArray(nested)) {
+            for (const q of nested) {
+              if (parsedQuestions.length >= count) break;
+              const row = this.tryParseGradioQuizRow(q);
+              if (row) pushRow(row);
+            }
+          }
+        }
       }
-      return { questions: fallback };
+
+      const maxIdx = Math.min(data.length, 40);
+      for (let i = 0; i < maxIdx && parsedQuestions.length < count; i += 1) {
+        const row = this.tryParseGradioQuizRow(data[i]);
+        if (row) pushRow(row);
+      }
+
+      const limited = parsedQuestions.slice(0, Math.max(1, count));
+      if (limited.length > 0) {
+        return { questions: limited, source: 'gradio' };
+      }
+
+      const preview = data
+        .slice(0, 4)
+        .map((x) => (typeof x === 'object' && x !== null ? Object.keys(x as object).join(',') : typeof x))
+        .join(' | ');
+      this.logger.warn(
+        `Quiz parse failed for book ${bookId}, fallback mock. data.length=${data.length} previewKeys=${preview.slice(0, 400)}`,
+      );
+      return { questions: fallback, source: 'mock' };
     } catch (error) {
-      if (error instanceof ServiceUnavailableException) throw error;
       this.logger.warn(`Gradio quiz failed for book ${bookId}, fallback mock: ${(error as Error).message}`);
-      if (!isStudioMockFallbackAllowed()) {
-        throw new ServiceUnavailableException(
-          `Gradio quiz lỗi (giáo trình #${bookId}): ${(error as Error).message}`,
-        );
-      }
-      return { questions: fallback };
+      return { questions: fallback, source: 'mock' };
     }
   }
 
-  async generateMindmap(
-    bookId: number,
-    fileUrl: string,
-  ): Promise<{ source: 'gradio'; html: string } | null> {
-    if (!this.gradioApiUrl) {
-      if (!isStudioMockFallbackAllowed()) {
-        this.logger.warn(`Mindmap Gradio skipped: no GRADIO_API_URL (book ${bookId}).`);
-      }
-      return null;
+  private mockMindmap(): MindMapData {
+    return {
+      source: 'mock',
+      root: { id: 'root', label: 'Giáo trình' },
+      nodes: [
+        { id: '1', label: 'Chương 1: Giới thiệu', parentId: 'root', level: 1 },
+        { id: '2', label: 'Chương 2: Nội dung chính', parentId: 'root', level: 1 },
+        { id: '3', label: 'Chương 3: Tổng kết', parentId: 'root', level: 1 },
+      ],
+    };
+  }
+
+  /** Gradio đôi khi trả luôn chuỗi HTML trong output thay vì path file. */
+  private isProbablyInlineHtml(s: string): boolean {
+    const t = s.trimStart();
+    return (
+      t.startsWith('<!DOCTYPE') ||
+      t.startsWith('<!doctype') ||
+      /^<html[\s>]/i.test(t) ||
+      (t.startsWith('<') && t.length > 200 && /<\/(html|body|div)>/i.test(t))
+    );
+  }
+
+  /** Lấy mọi chuỗi có thể là path/url/HTML từ phần tử thứ 2 của tuple Gradio. */
+  private collectMindmapOutputStrings(raw: unknown): string[] {
+    const out: string[] = [];
+    const push = (s: string) => {
+      const t = s.trim();
+      if (t && !out.includes(t)) out.push(t);
+    };
+
+    if (typeof raw === 'string') {
+      push(raw);
+      return out;
     }
-    try {
-      const data = await this.callGradioApi('handle_create_mindmap', fileUrl);
-      const filepath = typeof data?.[1] === 'string' ? data[1] : '';
-      if (!filepath) return null;
-      const htmlUrl = `${this.gradioApiUrl}/file=${encodeURIComponent(filepath)}`;
-      const response = await this.fetchWithTimeout(htmlUrl);
-      if (!response.ok) {
-        this.logger.warn(`Mindmap HTML fetch failed for book ${bookId}: ${response.status}`);
-        return null;
+    if (!raw || typeof raw !== 'object') return out;
+
+    const o = raw as Record<string, unknown>;
+    for (const key of ['url', 'path', 'file', 'name', 'orig_name']) {
+      const v = o[key];
+      if (typeof v === 'string') push(v);
+    }
+    const meta = o.meta;
+    if (meta && typeof meta === 'object') {
+      const m = meta as Record<string, unknown>;
+      if (typeof m.path === 'string') push(m.path);
+      if (typeof m.url === 'string') push(m.url);
+    }
+    return out;
+  }
+
+  private async downloadMindmapHtmlFromGradio(filePath: string, bookId: number): Promise<string> {
+    const timeoutMs = 30_000;
+    const fetchText = async (url: string): Promise<string> => {
+      const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
       }
-      const htmlContent = await response.text();
-      if (!htmlContent.trim()) return null;
-      return { source: 'gradio', html: htmlContent };
-    } catch (error) {
-      this.logger.warn(`Gradio mindmap failed for book ${bookId}, fallback local: ${(error as Error).message}`);
-      return null;
+      return res.text();
+    };
+
+    if (/^https?:\/\//i.test(filePath)) {
+      try {
+        const htmlContent = await fetchText(filePath);
+        if (htmlContent.trim()) {
+          this.logger.log(`[Mindmap] Downloaded mindmap HTML from absolute URL (book ${bookId})`);
+          return htmlContent;
+        }
+      } catch (e) {
+        this.logger.warn(`[Mindmap] fetch absolute URL failed: ${(e as Error).message}`);
+      }
+    }
+
+    const base = this.getGradioBaseUrl();
+    const encoded = encodeURIComponent(filePath);
+    const urlPatterns = [
+      `${base}/gradio/file=${filePath}`,
+      `${base}/file=${filePath}`,
+      `${base}/gradio/file=${encoded}`,
+      `${base}/file=${encoded}`,
+      `${base}/gradio_api/file=${filePath}`,
+      `${base}/gradio_api/file=${encoded}`,
+    ];
+
+    let lastErr: Error | null = null;
+    for (const url of urlPatterns) {
+      try {
+        const htmlContent = await fetchText(url);
+        if (htmlContent.trim()) {
+          this.logger.log(`[Mindmap] Downloaded mindmap HTML from: ${url}`);
+          return htmlContent;
+        }
+      } catch (e) {
+        lastErr = e as Error;
+        this.logger.debug(`[Mindmap] try URL failed (${url}): ${(e as Error).message}`);
+      }
+    }
+
+    throw lastErr ?? new Error('Cannot download mindmap HTML from Gradio');
+  }
+
+  async generateMindmap(bookId: number, fileUrl: string): Promise<MindMapData> {
+    if (!this.gradioApiUrl) {
+      this.logger.warn(`Mindmap: GRADIO_API_URL missing (book ${bookId}), mock.`);
+      return this.mockMindmap();
+    }
+
+    try {
+      const data = await this.callGradioApi('handle_create_mindmap', fileUrl, 'mindmap');
+      if (!Array.isArray(data) || data.length < 2) {
+        throw new Error('Invalid Gradio mindmap response shape');
+      }
+
+      const raw1 = data[1];
+      const rawJson = JSON.stringify(raw1);
+      this.logger.log(`[Mindmap] data[1] raw: ${rawJson}`);
+
+      const candidates = this.collectMindmapOutputStrings(raw1);
+      if (candidates.length === 0) {
+        throw new Error('Cannot extract filepath/HTML from Gradio response');
+      }
+
+      for (const c of candidates) {
+        if (this.isProbablyInlineHtml(c)) {
+          this.logger.log(`[Mindmap] Using inline HTML from Gradio output (${c.length} chars, book ${bookId})`);
+          return { source: 'gradio', html: c };
+        }
+      }
+
+      let lastErr: Error | null = null;
+      for (const filePath of candidates) {
+        this.logger.log(`[Mindmap] filePath candidate: ${filePath}`);
+        try {
+          const htmlContent = await this.downloadMindmapHtmlFromGradio(filePath, bookId);
+          if (htmlContent.trim()) {
+            return { source: 'gradio', html: htmlContent };
+          }
+        } catch (e) {
+          lastErr = e as Error;
+          this.logger.warn(`[Mindmap] candidate failed: ${filePath} — ${(e as Error).message}`);
+        }
+      }
+
+      throw lastErr ?? new Error('All mindmap download candidates failed');
+    } catch (e) {
+      const msg = (e as Error).message;
+      this.logger.warn(`Mindmap Gradio failed: ${msg}, using mock`);
+      return this.mockMindmap();
     }
   }
 
   async checkHealth(): Promise<boolean> {
     if (!this.gradioApiUrl) return false;
+    const base = this.getGradioBaseUrl();
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10_000);
     try {
-      // Gradio thường trả 200 ở root URL.
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 10_000);
-      try {
-        const response = await fetch(this.gradioApiUrl, { signal: controller.signal });
-        return response.ok;
-      } finally {
-        clearTimeout(timeout);
+      const tryUrls = [`${base}/info`, `${base}/`];
+      for (const url of tryUrls) {
+        const response = await fetch(url, { signal: controller.signal, method: 'GET' });
+        if (response.ok) return true;
       }
+      return false;
     } catch {
       return false;
-    }
-  }
-
-  async chat(content: string, message: string, history: Array<{ role: string; content: string }>): Promise<string> {
-    const fallback = `Đây là câu trả lời mẫu cho: ${message}`;
-    if (!this.gradioApiUrl) {
-      if (!isStudioMockFallbackAllowed()) {
-        throw new ServiceUnavailableException(
-          'Chưa cấu hình GRADIO_API_URL. Chat Studio cần endpoint /chat trên cùng host Gradio.',
-        );
-      }
-      return fallback;
-    }
-
-    try {
-      const response = await fetch(`${this.gradioApiUrl}/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content, message, history }),
-      });
-      if (!response.ok) {
-        if (!isStudioMockFallbackAllowed()) {
-          throw new ServiceUnavailableException(`Chat Gradio HTTP ${response.status}`);
-        }
-        return fallback;
-      }
-      const data = await response.json();
-      const reply = typeof data?.reply === 'string' ? data.reply : null;
-      if (reply) return reply;
-      if (!isStudioMockFallbackAllowed()) {
-        throw new ServiceUnavailableException('Chat Gradio trả về không hợp lệ (thiếu reply).');
-      }
-      return fallback;
-    } catch (error) {
-      if (error instanceof ServiceUnavailableException) throw error;
-      this.logger.warn(`Kaggle chat failed, use mock: ${(error as Error).message}`);
-      if (!isStudioMockFallbackAllowed()) {
-        throw new ServiceUnavailableException(`Chat Gradio lỗi: ${(error as Error).message}`);
-      }
-      return fallback;
-    }
-  }
-
-  private async uploadPdfToGradio(fileUrl: string) {
-    // Gradio file component (type=filepath) thường nhận object theo model `gradio.FileData`.
-    // config/api_info của file component cũng cho thấy field quan trọng gồm: path (+ meta nội bộ).
-    let size: number | undefined;
-    let mimeType: string | undefined;
-    try {
-      const headRes = await fetch(fileUrl, { method: 'HEAD' });
-      const contentLength = headRes.headers.get('content-length');
-      if (contentLength) {
-        const n = Number(contentLength);
-        if (Number.isFinite(n) && n >= 0) size = n;
-      }
-      const contentType = headRes.headers.get('content-type');
-      if (contentType && typeof contentType === 'string') {
-        mimeType = contentType.split(';')[0].trim();
-      }
-    } catch {
-      // size is optional
-    }
-
-    const origName = (() => {
-      try {
-        const u = new URL(fileUrl);
-        const last = u.pathname.split('/').filter(Boolean).pop();
-        if (last) return last;
-      } catch {
-        // ignore
-      }
-      return 'document.pdf';
-    })();
-
-    return {
-      path: fileUrl,
-      url: fileUrl,
-      size,
-      orig_name: origName,
-      mime_type: mimeType || 'application/pdf',
-      is_stream: false,
-      meta: { _type: 'gradio.FileData' },
-    };
-  }
-
-  private async callGradioApi(
-    apiName: string,
-    fileUrl?: string,
-    dataOverride?: unknown[],
-    timeoutMs?: number,
-  ): Promise<unknown[]> {
-    if (!this.gradioApiUrl) {
-      throw new Error('GRADIO_API_URL is not configured.');
-    }
-
-    if (!fileUrl && dataOverride === undefined) {
-      throw new Error('No input data for Gradio call.');
-    }
-
-    const dataPayload = dataOverride ?? [await this.uploadPdfToGradio(fileUrl as string)];
-    console.log(`[Gradio] Calling ${apiName} for ${fileUrl || 'override-data'}`);
-
-    const callBases = [`${this.gradioApiUrl}/call`, `${this.gradioApiUrl}/gradio_api/call`];
-    let text = '';
-    let lastError: Error | null = null;
-
-    for (const callBase of callBases) {
-      try {
-        const initResponse = await this.fetchWithTimeout(
-          `${callBase}/${apiName}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ data: dataPayload }),
-          },
-          15_000,
-        );
-        if (!initResponse.ok) throw new Error(`Gradio init failed: ${initResponse.status}`);
-
-        const initData: unknown = await initResponse.json();
-        const eventId =
-          typeof initData === 'object' && initData !== null && 'event_id' in initData
-            ? (initData as { event_id?: unknown }).event_id
-            : undefined;
-        if (typeof eventId !== 'string' || !eventId) {
-          throw new Error('No event_id returned');
-        }
-        console.log(`[Gradio] event_id: ${eventId}`);
-
-        const sseResponse = await this.fetchWithTimeout(
-          `${callBase}/${apiName}/${eventId}`,
-          { headers: { Accept: 'text/event-stream' } },
-          timeoutMs ?? 180_000,
-        );
-        if (!sseResponse.ok) throw new Error(`Gradio SSE failed: ${sseResponse.status}`);
-
-        text = await sseResponse.text();
-        console.log(`[Gradio] endpoint success: ${callBase}/${apiName}`);
-        break;
-      } catch (err) {
-        lastError = err as Error;
-        continue;
-      }
-    }
-
-    if (!text) {
-      throw new Error(lastError?.message || 'Gradio call failed for all call paths');
-    }
-
-    console.log(`[Gradio] SSE response length: ${text.length}`);
-    console.log(`[Gradio] First 500 chars: ${text.substring(0, 500)}`);
-
-    const lines = text.split('\n');
-    let isComplete = false;
-    for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i].trim();
-      if (line === 'event: complete') {
-        isComplete = true;
-        continue;
-      }
-      if (isComplete && line.startsWith('data: ')) {
-        const jsonStr = line.slice(6);
-        try {
-          const parsed = JSON.parse(jsonStr);
-          return Array.isArray(parsed) ? parsed : [parsed];
-        } catch {
-          throw new Error(`Cannot parse Gradio response: ${jsonStr}`);
-        }
-      }
-    }
-
-    for (const rawLine of lines) {
-      const line = rawLine.trim();
-      if (!line.startsWith('data: [')) continue;
-      try {
-        return JSON.parse(line.slice(6));
-      } catch {
-        // continue scanning
-      }
-    }
-
-    throw new Error('No complete event found in SSE response');
-  }
-
-  private async fetchWithTimeout(url: string, init?: RequestInit, timeoutMs?: number): Promise<Response> {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), timeoutMs ?? AiService.REQUEST_TIMEOUT_MS);
-    try {
-      return await fetch(url, {
-        ...init,
-        signal: controller.signal,
-      });
     } finally {
       clearTimeout(timeout);
     }
   }
 
-  private parseFlashcardHtml(html: string): { front: string; back: string } | null {
-    if (!html) return null;
+  /**
+   * Gradio chat nhận history dạng list [[user, bot], ...] giống gr.Chatbot (tuple từng lượt).
+   * Frontend gửi OpenAI-style [{role, content}, ...] — phải gom cặp user→assistant, không được
+   * tách thành (user,'') và ('',bot) từng dòng (sẽ làm handler Python / LLM lệch so với UI).
+   */
+  private buildGradioChatHistoryTuples(
+    history: Array<{ role: string; content: string }>,
+  ): [string, string][] {
+    const tuples: [string, string][] = [];
+    for (let i = 0; i < history.length; i += 1) {
+      const h = history[i];
+      if (h.role === 'user') {
+        const u = String(h.content ?? '').trim();
+        const next = history[i + 1];
+        if (next?.role === 'assistant') {
+          tuples.push([u, String(next.content ?? '').trim()]);
+          i += 1;
+        } else if (u) {
+          tuples.push([u, '']);
+        }
+      } else if (h.role === 'assistant') {
+        const a = String(h.content ?? '').trim();
+        if (a) {
+          tuples.push(['', a]);
+        }
+      }
+    }
+    return tuples;
+  }
+
+  /** Lấy tin nhắn bot mới nhất từ mảng kết quả SSE (thường data[0] = history cập nhật). */
+  private extractChatReplyFromGradioData(data: unknown[]): string | null {
+    if (!Array.isArray(data) || data.length === 0) {
+      return null;
+    }
+    const slot0 = data[0];
+    if (Array.isArray(slot0) && slot0.length > 0) {
+      const lastTurn = slot0[slot0.length - 1];
+      if (Array.isArray(lastTurn) && lastTurn.length >= 2) {
+        const bot = lastTurn[1];
+        if (typeof bot === 'string' && bot.trim()) {
+          return bot.trim();
+        }
+      }
+      if (typeof lastTurn === 'string' && lastTurn.trim()) {
+        return lastTurn.trim();
+      }
+    }
+    if (typeof data[1] === 'string' && data[1].trim()) {
+      return data[1].trim();
+    }
+    return null;
+  }
+
+  private isAbortTimeout(err: unknown): boolean {
+    const e = err as { name?: string; message?: string };
+    return e?.name === 'AbortError' || e?.name === 'TimeoutError' || /aborted|timeout/i.test(String(e?.message ?? ''));
+  }
+
+  /** Gradio gửi `event: complete` trước khi đóng socket — chỉ khi đã thấy marker mới parse để tránh dừng sớm với bản chat chưa xong. */
+  private sseBufferHasCompleteEvent(buffer: string): boolean {
+    return /(^|\r?\n)event:\s*complete\s*(\r?\n|$)/i.test(buffer);
+  }
+
+  /**
+   * Đọc body SSE theo chunk; khi buffer đã có `event: complete` và parse ra được câu trả lời chat thì dừng và gọi onEarlyComplete (abort + clear timeout).
+   * Tránh `response.text()` chờ mãi tới khi proxy đóng kết nối dù model đã xong.
+   */
+  private async readGradioSseStreamForChat(
+    sseRes: Response,
+    apiName: string,
+    onEarlyComplete: () => void,
+  ): Promise<string> {
+    const reader = sseRes.body?.getReader();
+    if (!reader) {
+      return sseRes.text();
+    }
+    const decoder = new TextDecoder();
+    let buffer = '';
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        buffer += decoder.decode(value, { stream: true });
+        if (!this.sseBufferHasCompleteEvent(buffer)) {
+          continue;
+        }
+        try {
+          const arr = this.parseGradioSseResultArray(buffer, apiName);
+          const reply = this.extractChatReplyFromGradioData(arr);
+          if (reply?.trim()) {
+            onEarlyComplete();
+            await reader.cancel().catch(() => undefined);
+            this.logger.log(`Chat SSE đóng sớm sau event complete (~${buffer.length} byte) — ${apiName}`);
+            return buffer;
+          }
+        } catch (e) {
+          const msg = (e as Error).message ?? '';
+          if (msg.includes('Gradio SSE error')) {
+            onEarlyComplete();
+            await reader.cancel().catch(() => undefined);
+            throw e;
+          }
+          // JSON/stream chưa đủ chunk — đọc tiếp
+        }
+      }
+      return buffer;
+    } catch (e) {
+      if (buffer.length > 0) {
+        return buffer;
+      }
+      throw e;
+    }
+  }
+
+  private async tryGradioChatSse(
+    initUrl: string,
+    ssePrefix: string,
+    apiName: string,
+    requestBody: { data: unknown[] },
+    totalDeadline: number,
+  ): Promise<string | null> {
+    const remainingMs = () => Math.max(0, totalDeadline - Date.now());
+
+    // POST: lấy event_id
+    const postTimeoutMs = Math.min(AiService.GRADIO_CHAT_POST_TIMEOUT_MS, remainingMs());
+    if (postTimeoutMs < 2_000) {
+      this.logger.warn(`Chat ${apiName}: bỏ qua — còn ${postTimeoutMs}ms < 2s.`);
+      return null;
+    }
+
+    let initRes: Response;
+    try {
+      initRes = await fetch(initUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(requestBody),
+        signal: AbortSignal.timeout(postTimeoutMs),
+      });
+    } catch (e) {
+      const phase = this.isAbortTimeout(e)
+        ? `POST timeout sau ${postTimeoutMs}ms`
+        : (e as Error).message;
+      this.logger.warn(`Chat ${apiName} (${initUrl}): ${phase}`);
+      return null;
+    }
+
+    if (!initRes.ok) {
+      this.logger.warn(`Chat ${apiName} POST HTTP ${initRes.status} (${initUrl})`);
+      return null;
+    }
+
+    let initJson: unknown;
+    try {
+      initJson = await initRes.json();
+    } catch (e) {
+      this.logger.warn(`Chat ${apiName}: POST body không phải JSON — ${(e as Error).message}`);
+      return null;
+    }
+    const eventId =
+      typeof initJson === 'object' && initJson !== null && 'event_id' in initJson
+        ? (initJson as { event_id?: unknown }).event_id
+        : undefined;
+    if (typeof eventId !== 'string' || !eventId) {
+      this.logger.warn(`Chat ${apiName}: Gradio response missing event_id`);
+      return null;
+    }
+
+    // SSE: đợi model sinh phản hồi
+    const sseTimeoutMs = Math.min(AiService.GRADIO_CHAT_SSE_TIMEOUT_MS, remainingMs());
+    if (sseTimeoutMs < 2_000) {
+      this.logger.warn(`Chat ${apiName}: bỏ qua SSE — còn ${sseTimeoutMs}ms < 2s.`);
+      return null;
+    }
+
+    const sseUrl = `${ssePrefix}/${apiName}/${eventId}`;
+    let text: string;
+    const sseAbort = new AbortController();
+    const sseTimeoutId = setTimeout(() => sseAbort.abort(), sseTimeoutMs);
+    const clearSseWait = () => {
+      clearTimeout(sseTimeoutId);
+    };
+    try {
+      const sseRes = await fetch(sseUrl, {
+        headers: { Accept: 'text/event-stream' },
+        signal: sseAbort.signal,
+      });
+      if (!sseRes.ok) {
+        this.logger.warn(`Chat ${apiName} SSE HTTP ${sseRes.status}`);
+        return null;
+      }
+      text = await this.readGradioSseStreamForChat(sseRes, apiName, () => {
+        clearSseWait();
+        sseAbort.abort();
+      });
+    } catch (e) {
+      const phase = this.isAbortTimeout(e)
+        ? `SSE timeout sau ${sseTimeoutMs}ms`
+        : (e as Error).message;
+      this.logger.warn(`Chat ${apiName} ${phase} (${sseUrl})`);
+      return null;
+    } finally {
+      clearSseWait();
+    }
+    try {
+      const arr = this.parseGradioSseResultArray(text, apiName);
+      const reply = this.extractChatReplyFromGradioData(arr);
+      if (reply) {
+        this.logger.log(`Chat OK via ${apiName}`);
+        return reply;
+      }
+    } catch (e) {
+      this.logger.warn(`Chat ${apiName} SSE parse: ${(e as Error).message}`);
+    }
+    return null;
+  }
+
+  /**
+   * Gọi chat Gradio: cùng thứ tự prefix với callGradioApiWithData (gradio_api trước — gradio.live thường không có /call).
+   * Thử handle_chat trước handle_chat_1 (notebook cũ / Space chỉ đăng ký một tên).
+   */
+  private async callGradioChat(
+    fileUrl: string,
+    message: string,
+    history: Array<{ role: string; content: string }>,
+  ): Promise<string | null> {
+    const filePayload = this.buildGradioFileDataFromPublicUrl(fileUrl);
+    const gradioHistory = this.buildGradioChatHistoryTuples(history);
+    const requestBody = { data: [filePayload, message, gradioHistory] };
+    const base = this.getGradioBaseUrl();
+
+    const prefixes = this.gradioCallPrefixes(base);
+    const apiNames = ['handle_chat', 'handle_chat_1'] as const;
+    const attempts: Array<{ apiName: string; prefix: string }> = [];
+    for (const apiName of apiNames) {
+      for (const prefix of prefixes) {
+        attempts.push({ apiName, prefix });
+      }
+    }
+
+    const totalDeadline = Date.now() + AiService.GRADIO_CHAT_TOTAL_TIMEOUT_MS;
+
+    for (const { apiName, prefix } of attempts) {
+      if (Date.now() >= totalDeadline) {
+        this.logger.warn(`Chat: hết tổng thời gian (${AiService.GRADIO_CHAT_TOTAL_TIMEOUT_MS}ms), dừng thử.`);
+        break;
+      }
+      const initUrl = `${prefix}/${apiName}`;
+      const reply = await this.tryGradioChatSse(initUrl, prefix, apiName, requestBody, totalDeadline);
+      if (reply) {
+        return reply;
+      }
+    }
+    return null;
+  }
+
+  /** @param fileUrl — URL PDF công khai (HTTPS) để Gradio tải. */
+  async chat(fileUrl: string, message: string, history: Array<{ role: string; content: string }>): Promise<string> {
+    const fallback = `Đây là câu trả lời mẫu cho: ${message}`;
+    if (!this.gradioApiUrl) {
+      this.logger.warn('Chat: GRADIO_API_URL missing, mock fallback.');
+      return fallback;
+    }
+
+    try {
+      const reply = await this.callGradioChat(fileUrl, message, history);
+      if (reply?.trim()) {
+        return reply;
+      }
+      this.logger.warn('Chat: không lấy được phản hồi từ Gradio, mock fallback.');
+      return fallback;
+    } catch (error) {
+      this.logger.warn(`Chat Gradio failed, mock fallback: ${(error as Error).message}`);
+      return fallback;
+    }
+  }
+
+  /** Một cặp front/back từ HTML một thẻ (flashcard Gradio). */
+  private parseFlashcardHtmlSingle(html: string): { front: string; back: string } | null {
+    if (!html?.trim()) {
+      return null;
+    }
+    const decode = (input: string) =>
+      input
+        .replace(/&nbsp;/g, ' ')
+        .replace(/&amp;/g, '&')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'")
+        .trim();
+    const stripTags = (s: string) => s.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    const qm = html.match(/class\s*=\s*["']question-style[^"']*["'][^>]*>([^<]+)/i);
+    const am = html.match(/class\s*=\s*["']answer-style[^"']*["'][^>]*>([^<]+)/i);
+    if (qm?.[1] && am?.[1]) {
+      const front = decode(stripTags(qm[1]));
+      const back = decode(stripTags(am[1]));
+      if (front && back) {
+        return { front, back };
+      }
+    }
+    return this.parseFlashcardHtmlPairFallback(html);
+  }
+
+  private parseFlashcardsFromHtml(html: string, maxCards: number): FlashcardItem[] {
+    if (!html) return [];
+
+    const decode = (input: string) =>
+      input
+        .replace(/&nbsp;/g, ' ')
+        .replace(/&amp;/g, '&')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'")
+        .trim();
+
+    const stripTags = (s: string) => s.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+
+    const qRegex = /class\s*=\s*["']question-style["'][^>]*>([^<]+)/gi;
+    const aRegex = /class\s*=\s*["']answer-style["'][^>]*>([^<]+)/gi;
+    const qs = [...html.matchAll(qRegex)].map((m) => decode(stripTags(m[1] || '')));
+    const as = [...html.matchAll(aRegex)].map((m) => decode(stripTags(m[1] || '')));
+
+    const n = Math.min(qs.length, as.length, Math.max(1, maxCards));
+    const cards: FlashcardItem[] = [];
+    for (let i = 0; i < n; i += 1) {
+      const front = qs[i];
+      const back = as[i];
+      if (!front || !back) continue;
+      cards.push({ id: `fc-${cards.length + 1}`, front, back });
+    }
+
+    if (cards.length === 0) {
+      const single = this.parseFlashcardHtmlPairFallback(html);
+      if (single) {
+        cards.push({ id: 'fc-1', front: single.front, back: single.back });
+      }
+    }
+
+    return cards;
+  }
+
+  /** Fallback nếu HTML có thẻ lồng nhau (không khớp [^<]+). */
+  private parseFlashcardHtmlPairFallback(html: string): { front: string; back: string } | null {
     const decode = (input: string) =>
       input
         .replace(/&nbsp;/g, ' ')
@@ -451,26 +1073,17 @@ export class AiService {
     const stripTags = (s: string) => s.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 
     const questionMatch =
-      html.match(/class=["']question-style["'][^>]*>([^<]+)</i) ||
-      html.match(/class=["']question-style["'][^>]*>([\s\S]*?)<\/[^>]*>/i);
+      html.match(/class\s*=\s*["']question-style["'][^>]*>([^<]+)</i) ||
+      html.match(/class\s*=\s*["']question-style["'][^>]*>([\s\S]*?)<\/[^>]*>/i);
     const answerMatch =
-      html.match(/class=["']answer-style["'][^>]*>([^<]+)</i) ||
-      html.match(/class=["']answer-style["'][^>]*>([\s\S]*?)<\/[^>]*>/i);
+      html.match(/class\s*=\s*["']answer-style["'][^>]*>([^<]+)</i) ||
+      html.match(/class\s*=\s*["']answer-style["'][^>]*>([\s\S]*?)<\/[^>]*>/i);
     if (!questionMatch || !answerMatch) return null;
 
     const front = decode(stripTags(questionMatch[1] || ''));
     const back = decode(stripTags(answerMatch[1] || ''));
     if (!front || !back) return null;
     return { front, back };
-  }
-
-  private parseFlashcardCountFromStatus(status: string): number {
-    if (!status) return 0;
-    const match = status.match(/(\d+)\s*thẻ/i);
-    if (!match) return 0;
-    const count = Number(match[1]);
-    if (!Number.isFinite(count) || count <= 0) return 0;
-    return Math.floor(count);
   }
 
   private mockFlashcards(content: string): FlashcardItem[] {

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import DashboardLayout from '@/components/DashboardLayout'
+import { PendingPaymentBanner } from '@/components/PendingPaymentBanner'
 import BookCover from '@/components/BookCover'
 import CartDrawer from '@/components/CartDrawer'
 import FlyToCart from '@/components/FlyToCart'
@@ -11,6 +12,7 @@ import AlertModal from '@/components/AlertModal'
 import { getBooks, getCategories, getAuthToken, getUserLibrary, type Book, type Category } from '@/lib/api'
 import { useCart } from '@/lib/cart'
 import { PAGINATION_PAGE_SIZE } from '@/lib/constants'
+import { publicUploadUrl } from '@/lib/publicUrl'
 
 function useDebounce<T>(value: T, delay: number): T {
   const [debouncedValue, setDebouncedValue] = useState(value)
@@ -19,13 +21,6 @@ function useDebounce<T>(value: T, delay: number): T {
     return () => clearTimeout(t)
   }, [value, delay])
   return debouncedValue
-}
-
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'
-
-function coverUrl(path: string | undefined | null): string {
-  if (!path || path.startsWith('http')) return path || ''
-  return `${API_BASE}${path.startsWith('/') ? '' : '/'}${path}`
 }
 
 type SortOption = 'newest' | 'price_asc' | 'price_desc' | 'title'
@@ -161,7 +156,7 @@ export default function StudentStorePage() {
           active: true,
           startRect,
           endRect,
-          thumbnailUrl: coverUrl(book.thumbnail_url) || null,
+          thumbnailUrl: publicUploadUrl(book.thumbnail_url) || null,
         })
         setToast(true)
         setTimeout(() => setToast(false), 2000)
@@ -177,6 +172,7 @@ export default function StudentStorePage() {
     <DashboardLayout>
       <div className="p-4 lg:p-10">
         <div className="space-y-6 pb-10">
+          <PendingPaymentBanner />
           {/* Header */}
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
             <div>
@@ -318,7 +314,7 @@ export default function StudentStorePage() {
                       <Link href={`/books/${book.id}`} className="block">
                         <div className="aspect-[3/4] relative bg-slate-100 dark:bg-slate-700">
                           <BookCover
-                            src={coverUrl(book.thumbnail_url)}
+                            src={publicUploadUrl(book.thumbnail_url)}
                             alt={book.title}
                             className="w-full h-full object-cover"
                             title={book.title}
@@ -396,7 +392,7 @@ export default function StudentStorePage() {
                       <Link href={`/books/${book.id}`} className="flex-shrink-0">
                         <div className="w-24 h-32 rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-700 relative">
                           <BookCover
-                            src={coverUrl(book.thumbnail_url)}
+                            src={publicUploadUrl(book.thumbnail_url)}
                             alt={book.title}
                             className="w-full h-full object-cover"
                             title={book.title}

@@ -5,6 +5,8 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { normalizeSupabaseStoragePublicUrl } from '../common/normalize-supabase-public-url';
 import { isStudioMockFallbackAllowed } from './studio-env';
 import { readFile, stat } from 'fs/promises';
 import { existsSync, readFileSync } from 'fs';
@@ -31,6 +33,7 @@ export class StudioService {
     private readonly prisma: PrismaService,
     private readonly aiService: AiService,
     private readonly pdfOutlineService: PdfOutlineService,
+    private readonly config: ConfigService,
   ) {}
 
   async getMindMap(studentUserId: number, bookId: number): Promise<MindMapData> {
@@ -44,24 +47,46 @@ export class StudioService {
 
   async createFlashcards(studentUserId: number, bookId: number) {
     const cached = await this.getValidCache<{ cards: Array<{ id: string; front: string; back: string }> }>(bookId, 'flashcard');
-    if (cached) return cached;
+    if (cached?.cards?.length) {
+      if (!this.isCachedFlashcardMock(cached.cards, bookId)) {
+        return cached;
+      }
+      await this.prisma.studioCache.deleteMany({ where: { bookId, type: 'flashcard' } });
+      this.logger.warn(`Đã xóa cache flashcard mock cho sách ${bookId}, gọi lại Gradio.`);
+    }
 
     const book = await this.getAccessibleBook(studentUserId, bookId);
     const pdfFileUrl = await this.getBookPdfFileOrThrow(book);
-    const result = await this.aiService.generateFlashcards(book.book_id, pdfFileUrl, 10);
-    await this.setCache(bookId, 'flashcard', result);
-    return result;
+    const { cards, source } = await this.aiService.generateFlashcards(book.book_id, pdfFileUrl, 10);
+    if (source === 'gradio') {
+      await this.setCache(bookId, 'flashcard', { cards });
+    } else {
+      this.logger.warn(
+        `Flashcard mock cho sách ${bookId} — không lưu cache. Kiểm tra GRADIO_API_URL, BACKEND_PUBLIC_URL (PDF phải tải được từ internet), log backend.`,
+      );
+    }
+    return { cards };
   }
 
   async createQuiz(studentUserId: number, bookId: number, count: number, type: 'multiple_choice' | 'essay') {
     const cached = await this.getValidCache<{ questions: any[] }>(bookId, 'quiz');
-    if (cached) return cached;
+    if (cached?.questions?.length) {
+      if (type !== 'multiple_choice' || !this.isCachedQuizMcMock(cached.questions, bookId)) {
+        return cached;
+      }
+      await this.prisma.studioCache.deleteMany({ where: { bookId, type: 'quiz' } });
+      this.logger.warn(`Đã xóa cache quiz mock cho sách ${bookId}, gọi lại Gradio.`);
+    }
 
     const book = await this.getAccessibleBook(studentUserId, bookId);
     const pdfFileUrl = await this.getBookPdfFileOrThrow(book);
-    const result = await this.aiService.generateQuiz(book.book_id, pdfFileUrl, count, type);
-    await this.setCache(bookId, 'quiz', result);
-    return result;
+    const { questions, source } = await this.aiService.generateQuiz(book.book_id, pdfFileUrl, count, type);
+    if (source === 'gradio') {
+      await this.setCache(bookId, 'quiz', { questions });
+    } else {
+      this.logger.warn(`Quiz mock cho sách ${bookId} — không lưu cache.`);
+    }
+    return { questions };
   }
 
   streamFlashcards(studentUserId: number, bookId: number): Subject<{ data: StreamEventPayload }> {
@@ -70,7 +95,7 @@ export class StudioService {
     (async () => {
       try {
         const cached = await this.getValidCache<{ cards: Array<{ id: string; front: string; back: string }> }>(bookId, 'flashcard');
-        if (cached?.cards?.length) {
+        if (cached?.cards?.length && !this.isCachedFlashcardMock(cached.cards, bookId)) {
           stream.next({
             data: {
               type: 'status',
@@ -91,24 +116,37 @@ export class StudioService {
 
         const book = await this.getAccessibleBook(studentUserId, bookId);
         const pdfFileUrl = await this.getBookPdfFileOrThrow(book);
-        const cards: Array<{ id: string; front: string; back: string }> = [];
 
         stream.next({ data: { type: 'status', message: 'Đang tạo thẻ ghi nhớ...' } });
-        await this.aiService.generateFlashcardsStream(book.book_id, pdfFileUrl, 10, (card, current, total) => {
-          cards.push(card);
-          stream.next({
-            data: {
-              type: 'card',
-              data: card,
-              current,
-              total,
-            },
-          });
+        stream.next({
+          data: {
+            type: 'status',
+            message: 'Đang gọi AI (Gradio) — lần đầu có thể vài phút; thẻ sẽ hiện dần khi sẵn sàng.',
+          },
         });
+        const { cards: builtCards, source } = await this.aiService.generateFlashcardsStream(
+          book.book_id,
+          pdfFileUrl,
+          10,
+          (card, current, total) => {
+            stream.next({
+              data: {
+                type: 'card',
+                data: card,
+                current,
+                total,
+              },
+            });
+          },
+        );
 
-        const result = { cards };
-        await this.setCache(bookId, 'flashcard', result);
-        stream.next({ data: { type: 'done', total: cards.length } });
+        const result = { cards: builtCards };
+        if (source === 'gradio') {
+          await this.setCache(bookId, 'flashcard', result);
+        } else {
+          this.logger.warn(`Stream flashcard mock sách ${bookId} — không lưu cache.`);
+        }
+        stream.next({ data: { type: 'done', total: builtCards.length } });
         stream.complete();
       } catch (error) {
         stream.next({
@@ -136,9 +174,9 @@ export class StudioService {
     const book = await this.getAccessibleBook(studentUserId, bookId);
     const pdfFileUrl = await this.getBookPdfFileOrThrow(book);
 
-    const gradioMindmap = await this.aiService.generateMindmap(book.book_id, pdfFileUrl);
-    if (gradioMindmap) {
-      return gradioMindmap;
+    const mindFromAi = await this.aiService.generateMindmap(book.book_id, pdfFileUrl);
+    if (mindFromAi.source === 'gradio' && mindFromAi.html?.trim()) {
+      return mindFromAi;
     }
 
     const pdfMindMap = await this.tryParsePdfMindMap(book.book_id, book.title, book.file_url);
@@ -178,6 +216,14 @@ export class StudioService {
       );
     }
 
+    if (
+      mindFromAi.source === 'mock' &&
+      mindFromAi.root &&
+      mindFromAi.nodes?.length
+    ) {
+      return mindFromAi;
+    }
+
     return {
       root: {
         id: rootId,
@@ -200,24 +246,36 @@ export class StudioService {
     history: Array<{ role: string; content: string }>,
   ) {
     const book = await this.getAccessibleBook(studentUserId, bookId);
-    const content = `${book.title}. ${book.description || ''}`.trim();
-    const reply = await this.aiService.chat(content, message, history);
+    const fileUrl = await this.getBookPdfFileOrThrow(book);
+    const reply = await this.aiService.chat(fileUrl, message, history);
     return { reply };
   }
 
   async getAiStatus() {
     const connected = await this.aiService.checkHealth();
-    const gradioUrl = process.env.GRADIO_API_URL || null;
+    const gradioUrl = process.env.GRADIO_API_URL?.trim() || null;
     return {
       connected,
       gradio_url: gradioUrl,
-      mock_fallback_allowed: isStudioMockFallbackAllowed(),
       message: gradioUrl
         ? connected
           ? 'Kết nối Gradio thành công.'
           : 'Không kết nối được tới Gradio.'
         : 'Chưa cấu hình GRADIO_API_URL.',
     };
+  }
+
+  /** Khớp flashcard mock trong seed — để không giữ cache mock 24h. */
+  private isCachedFlashcardMock(cards: Array<{ front: string }>, bookId: number): boolean {
+    const topic = `Giáo trình #${bookId}`;
+    return cards[0]?.front === `${topic} tập trung vào nội dung gì?`;
+  }
+
+  /** Quiz trắc nghiệm mock seed. */
+  private isCachedQuizMcMock(questions: Array<{ question: string }>, bookId: number): boolean {
+    const topic = `Giáo trình #${bookId}`;
+    const needle = `mô tả đúng nhất về ${topic}`;
+    return questions.some((q) => typeof q.question === 'string' && q.question.includes(needle));
   }
 
   private async getValidCache<T>(bookId: number, type: StudioCacheType): Promise<T | null> {
@@ -275,7 +333,11 @@ export class StudioService {
   }
 
   private async getBookPdfFileOrThrow(book: { book_id: number; file_url?: string | null }) {
-    const fileUrl = (book.file_url || '').trim();
+    const raw = (book.file_url || '').trim();
+    const fileUrl = normalizeSupabaseStoragePublicUrl(
+      raw,
+      this.config.get<string>('SUPABASE_URL'),
+    );
     if (!fileUrl) {
       throw new NotFoundException(`Không tìm thấy file PDF cho giáo trình #${book.book_id}.`);
     }
@@ -285,13 +347,16 @@ export class StudioService {
     // DB hiện đang lưu dạng `/uploads/books/...` => cần đổi thành URL tuyệt đối
     // để Gradio server có thể tải PDF.
     const port = process.env.PORT || 3001;
-    const backendBaseUrl =
+    const backendBaseUrl = (
       process.env.BACKEND_PUBLIC_URL?.trim() ||
       (await this.tryReadNgrokPublicUrl()) ||
-      `http://localhost:${port}`;
+      `http://localhost:${port}`
+    ).replace(/\/+$/, '');
 
     if (fileUrl.startsWith('/')) {
-      return `${backendBaseUrl}${fileUrl}`;
+      // Gradio tải PDF qua GET công khai. Nhiều bản triển khai chỉ proxy /api → /uploads 404.
+      const pathForGradio = fileUrl.startsWith('/uploads/') ? `/api${fileUrl}` : fileUrl;
+      return `${backendBaseUrl}${pathForGradio}`;
     }
 
     return `${backendBaseUrl}/${fileUrl.replace(/^\/+/, '')}`;
@@ -332,6 +397,85 @@ export class StudioService {
     } catch {
       return null;
     }
+  }
+
+  async prefetchInBackground(studentUserId: number, bookId: number): Promise<void> {
+    try {
+      await this.getAccessibleBook(studentUserId, bookId);
+    } catch (e) {
+      this.logger.warn(`Prefetch skip book ${bookId}: ${(e as Error).message}`);
+      return;
+    }
+
+    const [fcCache, quizCache] = await Promise.all([
+      this.prisma.studioCache.findUnique({
+        where: { bookId_type: { bookId, type: 'flashcard' } },
+      }),
+      this.prisma.studioCache.findUnique({
+        where: { bookId_type: { bookId, type: 'quiz' } },
+      }),
+    ]);
+
+    const isStale = (row: { updatedAt: Date } | null) =>
+      !row || Date.now() - new Date(row.updatedAt).getTime() > StudioService.CACHE_TTL_MS;
+
+    const tasks: Promise<unknown>[] = [];
+    if (isStale(fcCache)) {
+      tasks.push(
+        this.createFlashcards(studentUserId, bookId).catch((err) =>
+          this.logger.warn(`Prefetch flashcard failed: ${(err as Error).message}`),
+        ),
+      );
+    }
+    if (isStale(quizCache)) {
+      tasks.push(
+        this.createQuiz(studentUserId, bookId, 10, 'multiple_choice').catch((err) =>
+          this.logger.warn(`Prefetch quiz failed: ${(err as Error).message}`),
+        ),
+      );
+    }
+
+    if (tasks.length === 0) {
+      this.logger.log(`Prefetch skipped for book ${bookId}: cache still fresh`);
+      return;
+    }
+
+    this.logger.log(`Prefetch started for book ${bookId}: ${tasks.length} task(s)`);
+    await Promise.all(tasks);
+    this.logger.log(`Prefetch completed for book ${bookId}`);
+  }
+
+  async getStudioCacheStatus(
+    studentUserId: number,
+    bookId: number,
+  ): Promise<{
+    flashcard: { ready: boolean; cachedAt: string | null };
+    quiz: { ready: boolean; cachedAt: string | null };
+  }> {
+    await this.getAccessibleBook(studentUserId, bookId);
+
+    const [fcRow, quizRow] = await Promise.all([
+      this.prisma.studioCache.findUnique({
+        where: { bookId_type: { bookId, type: 'flashcard' } },
+      }),
+      this.prisma.studioCache.findUnique({
+        where: { bookId_type: { bookId, type: 'quiz' } },
+      }),
+    ]);
+
+    const fresh = (row: typeof fcRow) =>
+      !!row && Date.now() - new Date(row.updatedAt).getTime() <= StudioService.CACHE_TTL_MS;
+
+    return {
+      flashcard: {
+        ready: fresh(fcRow),
+        cachedAt: fcRow ? new Date(fcRow.updatedAt).toISOString() : null,
+      },
+      quiz: {
+        ready: fresh(quizRow),
+        cachedAt: quizRow ? new Date(quizRow.updatedAt).toISOString() : null,
+      },
+    };
   }
 
   private async tryParsePdfMindMap(bookId: number, bookTitle: string, fileUrl?: string): Promise<MindMapData | null> {

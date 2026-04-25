@@ -72,6 +72,11 @@ export async function GET(
       )
     }
 
+    // Sau migrate Supabase/Cloudinary: file_path là URL public — redirect, không ghép BASE + path.
+    if (/^https?:\/\//i.test(filePath)) {
+      return NextResponse.redirect(filePath, 302)
+    }
+
     const pdfUrl = `${UPLOADS_BASE}${filePath.startsWith('/') ? '' : '/'}${filePath}`
     const pdfRes = await fetch(pdfUrl)
 

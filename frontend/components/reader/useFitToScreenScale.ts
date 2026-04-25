@@ -132,10 +132,10 @@ export function useFitToScreenScale(
           pageHeight: vp.height,
         }))
       })
-      .catch(() => {
-        if (!cancelled) {
-          setResult((prev) => ({ ...prev, scale: null, pageWidth: null, pageHeight: null }))
-        }
+      .catch((err) => {
+        if (cancelled) return
+        console.warn('[useFitToScreenScale] getPage failed:', err)
+        setResult((prev) => ({ ...prev, scale: null, pageWidth: null, pageHeight: null }))
       })
 
     return () => {

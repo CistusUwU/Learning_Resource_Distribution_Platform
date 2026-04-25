@@ -8,12 +8,7 @@ import BookCover from '@/components/BookCover'
 import AlertModal from '@/components/AlertModal'
 import { getBook, getBooks, getAuthToken, getUserLibrary, type Book } from '@/lib/api'
 import { useCart } from '@/lib/cart'
-
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'
-function coverUrl(path: string | undefined | null): string {
-  if (!path || path.startsWith('http')) return path || ''
-  return `${API_BASE}${path.startsWith('/') ? '' : '/'}${path}`
-}
+import { publicUploadUrl } from '@/lib/publicUrl'
 
 const DETAIL_FIELDS: { label: string; getValue: (b: Book) => string }[] = [
   { label: 'Mã hàng', getValue: (b) => `GT-${b.id}` },
@@ -49,7 +44,7 @@ export default function BookDetailPage() {
 
   const thumbnails = useMemo(() => {
     if (!book?.thumbnail_url) return []
-    const url = coverUrl(book.thumbnail_url)
+    const url = publicUploadUrl(book.thumbnail_url)
     return [url]
   }, [book?.thumbnail_url])
 
@@ -139,7 +134,7 @@ export default function BookDetailPage() {
     )
   }
 
-  const mainImageUrl = thumbnails[selectedImage] || coverUrl(book.thumbnail_url)
+  const mainImageUrl = thumbnails[selectedImage] || publicUploadUrl(book.thumbnail_url)
 
   return (
     <div className="bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100 min-h-screen">
@@ -373,7 +368,7 @@ export default function BookDetailPage() {
                 >
                   <div className="aspect-[3/4] bg-slate-100 dark:bg-slate-700">
                     <BookCover
-                      src={coverUrl(b.thumbnail_url)}
+                      src={publicUploadUrl(b.thumbnail_url)}
                       alt={b.title}
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform"
                     />

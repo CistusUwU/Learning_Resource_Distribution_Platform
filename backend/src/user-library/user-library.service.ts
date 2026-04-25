@@ -1,9 +1,14 @@
 import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { normalizeSupabaseStoragePublicUrl } from '../common/normalize-supabase-public-url';
 import { PrismaService } from '../prisma/prisma.service';
 
 @Injectable()
 export class UserLibraryService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private config: ConfigService,
+  ) {}
 
   async getUserBooks(userId: number) {
     const library = await this.prisma.library.findMany({
@@ -27,6 +32,8 @@ export class UserLibraryService {
       orderBy: { purchased_date: 'desc' },
     });
 
+    const supabaseBase = this.config.get<string>('SUPABASE_URL');
+
     return library.map(item => {
       const book = item.book;
       const totalPages = book.pages || 100;
@@ -40,7 +47,7 @@ export class UserLibraryService {
           id: book.book_id,
           title: book.title,
           thumbnail_url: book.cover_image,
-          file_path: book.file_url,
+          file_path: normalizeSupabaseStoragePublicUrl(book.file_url, supabaseBase),
           category: book.book_major[0]?.major ? {
             id: book.book_major[0].major.major_id,
             name: book.book_major[0].major.major_name,

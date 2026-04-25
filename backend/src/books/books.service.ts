@@ -1,9 +1,14 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { normalizeSupabaseStoragePublicUrl } from '../common/normalize-supabase-public-url';
 import { PrismaService } from '../prisma/prisma.service';
 
 @Injectable()
 export class BooksService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private config: ConfigService,
+  ) {}
 
   async findAll(query?: {
     categoryId?: number;
@@ -112,13 +117,15 @@ export class BooksService {
     }
 
     const version = book.book_version_history?.[0]?.version_number ?? 'v1';
+    const supabaseBase = this.config.get<string>('SUPABASE_URL');
+    const filePath = normalizeSupabaseStoragePublicUrl(book.file_url, supabaseBase);
 
     return {
       id: book.book_id,
       title: book.title,
       description: book.description,
       thumbnail_url: book.cover_image,
-      file_path: book.file_url,
+      file_path: filePath,
       price: Number(book.price),
       version,
       category: book.book_major[0]?.major ? {

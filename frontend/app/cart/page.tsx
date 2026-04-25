@@ -9,6 +9,7 @@ import BookCover from '@/components/BookCover'
 import AlertModal from '@/components/AlertModal'
 import { createPendingOrder, getAuthToken, getUserLibrary, type Book } from '@/lib/api'
 import { useCart } from '@/lib/cart'
+import { publicUploadUrl } from '@/lib/publicUrl'
 
 const CheckoutPayment = dynamic(
   () => import('@/components/payment/CheckoutPayment'),
@@ -21,13 +22,6 @@ const CheckoutPayment = dynamic(
     ),
   }
 )
-
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'
-
-function coverUrl(path: string | undefined | null): string {
-  if (!path || path.startsWith('http')) return path || ''
-  return `${API_BASE}${path.startsWith('/') ? '' : '/'}${path}`
-}
 
 export default function CartPage() {
   const router = useRouter()
@@ -203,7 +197,7 @@ export default function CartPage() {
                     >
                       <div className="w-20 h-28 rounded-xl overflow-hidden flex-shrink-0 bg-slate-100 dark:bg-slate-700">
                         <BookCover
-                          src={coverUrl(item.thumbnail_url)}
+                          src={publicUploadUrl(item.thumbnail_url)}
                           alt={item.title}
                           className="w-full h-full object-cover"
                           title={item.title}

@@ -5,50 +5,59 @@ const prisma = new PrismaClient();
 
 const PASSWORD_HASH = bcrypt.hashSync('password123', 10);
 
+/** 14 ngành đào tạo — mã ngắn duy nhất (≤20 ký tự) */
+const MAJOR_DEFS: { code: string; name: string }[] = [
+  { code: 'TLH', name: 'Tâm lý học' },
+  { code: 'KTYSC', name: 'Kỹ thuật Y sinh' },
+  { code: 'YK', name: 'Y khoa' },
+  { code: 'YHDP', name: 'Y học dự phòng' },
+  { code: 'YHCT', name: 'Y học cổ truyền' },
+  { code: 'DH', name: 'Dược học' },
+  { code: 'DD', name: 'Điều dưỡng' },
+  { code: 'HS', name: 'Hộ sinh' },
+  { code: 'DINHDD', name: 'Dinh dưỡng' },
+  { code: 'RHM', name: 'Răng hàm mặt' },
+  { code: 'KTXNYH', name: 'Kỹ thuật Xét nghiệm y học' },
+  { code: 'KTHAYH', name: 'Kỹ thuật Hình ảnh y học' },
+  { code: 'KTPHCN', name: 'Kỹ thuật Phục hồi chức năng' },
+  { code: 'YTCC', name: 'Y tế công cộng' },
+];
+
+const FACULTY = 'Trường Đại học Y Dược';
+
 async function main() {
-  console.log('🌱 Starting seed...');
+  console.log('🌱 Starting seed (Y Dược — không giáo trình)...');
 
-  // 1. Majors
-  const majors = await Promise.all([
-    prisma.major.upsert({
-      where: { major_code: 'CNTT' },
-      update: {},
-      create: {
-        major_code: 'CNTT',
-        major_name: 'Công nghệ thông tin',
-        description: 'Ngành Công nghệ thông tin',
-        faculty: 'Khoa Công nghệ',
-        is_active: true,
-      },
-    }),
-    prisma.major.upsert({
-      where: { major_code: 'KT' },
-      update: {},
-      create: {
-        major_code: 'KT',
-        major_name: 'Kế toán',
-        description: 'Ngành Kế toán',
-        faculty: 'Khoa Kinh tế',
-        is_active: true,
-      },
-    }),
-    prisma.major.upsert({
-      where: { major_code: 'QTKD' },
-      update: {},
-      create: {
-        major_code: 'QTKD',
-        major_name: 'Quản trị kinh doanh',
-        description: 'Ngành Quản trị kinh doanh',
-        faculty: 'Khoa Kinh tế',
-        is_active: true,
-      },
-    }),
-  ]);
-  console.log('✅ Majors created:', majors.length);
+  const majors = await Promise.all(
+    MAJOR_DEFS.map((m) =>
+      prisma.major.upsert({
+        where: { major_code: m.code },
+        update: {
+          major_name: m.name,
+          description: `Ngành ${m.name}`,
+          faculty: FACULTY,
+          is_active: true,
+        },
+        create: {
+          major_code: m.code,
+          major_name: m.name,
+          description: `Ngành ${m.name}`,
+          faculty: FACULTY,
+          is_active: true,
+        },
+      }),
+    ),
+  );
+  const byCode = (code: string) => {
+    const found = majors.find((x) => x.major_code === code);
+    if (!found) throw new Error(`Missing major ${code}`);
+    return found;
+  };
 
-  const [majorCNTT, majorKT, majorQTKD] = majors;
+  console.log('✅ Ngành:', majors.length);
 
-  // 2. Admin (single admin, password: password123)
+  // Admin — Nguyễn Thị Bò, gắn ngành Y khoa
+  const majorYK = byCode('YK');
   const adminUser = await prisma.user.upsert({
     where: { email: 'admin@school.edu.vn' },
     update: { password_hash: PASSWORD_HASH },
@@ -61,410 +70,105 @@ async function main() {
 
   await prisma.lecturer.upsert({
     where: { lecturer_code: 'ADMIN001' },
-    update: { is_admin: true },
+    update: {
+      is_admin: true,
+      full_name: 'Nguyễn Thị Bò',
+      major_id: majorYK.major_id,
+      title: 'Quản trị viên',
+    },
     create: {
       user_id: adminUser.user_id,
       lecturer_code: 'ADMIN001',
-      full_name: 'Quản trị viên hệ thống',
-      major_id: majorCNTT.major_id,
+      full_name: 'Nguyễn Thị Bò',
+      major_id: majorYK.major_id,
       title: 'Quản trị viên',
       is_admin: true,
     },
   });
-  console.log('✅ Admin created: admin@school.edu.vn / password123 (lecturer_code: ADMIN001)');
+  console.log('✅ Admin: admin@school.edu.vn | Nguyễn Thị Bò | Y khoa');
 
-  // 3. Teachers (lecturers)
-  const teacher1User = await prisma.user.upsert({
-    where: { email: 'gv1@school.edu.vn' },
-    update: { password_hash: PASSWORD_HASH },
-    create: {
-      email: 'gv1@school.edu.vn',
-      password_hash: PASSWORD_HASH,
-      is_active: true,
-    },
-  });
-  const teacher1 = await prisma.lecturer.upsert({
-    where: { lecturer_code: 'GV001' },
-    update: {},
-    create: {
-      user_id: teacher1User.user_id,
-      lecturer_code: 'GV001',
-      full_name: 'Nguyễn Văn Giảng',
-      major_id: majorCNTT.major_id,
-      title: 'Giảng viên',
-      is_admin: false,
-    },
-  });
+  // 3 giảng viên — các ngành khác nhau
+  const lecturerSpecs = [
+    { code: 'GV001', email: 'gv1@school.edu.vn', name: 'Phạm Văn Dược', major: 'DH', title: 'Giảng viên' },
+    { code: 'GV002', email: 'gv2@school.edu.vn', name: 'Hoàng Thị Điều', major: 'DD', title: 'Giảng viên' },
+    { code: 'GV003', email: 'gv3@school.edu.vn', name: 'Đỗ Minh Răng', major: 'RHM', title: 'Phó giáo sư' },
+  ] as const;
 
-  const teacher2User = await prisma.user.upsert({
-    where: { email: 'gv2@school.edu.vn' },
-    update: { password_hash: PASSWORD_HASH },
-    create: {
-      email: 'gv2@school.edu.vn',
-      password_hash: PASSWORD_HASH,
-      is_active: true,
-    },
-  });
-  const teacher2 = await prisma.lecturer.upsert({
-    where: { lecturer_code: 'GV002' },
-    update: {},
-    create: {
-      user_id: teacher2User.user_id,
-      lecturer_code: 'GV002',
-      full_name: 'Trần Thị Minh',
-      major_id: majorKT.major_id,
-      title: 'Giảng viên',
-      is_admin: false,
-    },
-  });
-
-  const teacher3User = await prisma.user.upsert({
-    where: { email: 'gv3@school.edu.vn' },
-    update: { password_hash: PASSWORD_HASH },
-    create: {
-      email: 'gv3@school.edu.vn',
-      password_hash: PASSWORD_HASH,
-      is_active: true,
-    },
-  });
-  const teacher3 = await prisma.lecturer.upsert({
-    where: { lecturer_code: 'GV003' },
-    update: {},
-    create: {
-      user_id: teacher3User.user_id,
-      lecturer_code: 'GV003',
-      full_name: 'Lê Hoàng Nam',
-      major_id: majorQTKD.major_id,
-      title: 'Phó giáo sư',
-      is_admin: false,
-    },
-  });
-  console.log('✅ Teachers created: GV001, GV002, GV003 (password: password123)');
-
-  // 4. Students
-  const student1User = await prisma.user.upsert({
-    where: { email: 'sv001@school.edu.vn' },
-    update: { password_hash: PASSWORD_HASH },
-    create: {
-      email: 'sv001@school.edu.vn',
-      password_hash: PASSWORD_HASH,
-      is_active: true,
-    },
-  });
-  await prisma.student.upsert({
-    where: { student_code: 'SV001' },
-    update: {},
-    create: {
-      user_id: student1User.user_id,
-      student_code: 'SV001',
-      full_name: 'Nguyễn Văn A',
-      major_id: majorCNTT.major_id,
-      enrollment_year: 2022,
-      class_name: 'CNTT-K22',
-    },
-  });
-
-  const student2User = await prisma.user.upsert({
-    where: { email: 'sv002@school.edu.vn' },
-    update: { password_hash: PASSWORD_HASH },
-    create: {
-      email: 'sv002@school.edu.vn',
-      password_hash: PASSWORD_HASH,
-      is_active: true,
-    },
-  });
-  await prisma.student.upsert({
-    where: { student_code: 'SV002' },
-    update: {},
-    create: {
-      user_id: student2User.user_id,
-      student_code: 'SV002',
-      full_name: 'Trần Thị B',
-      major_id: majorCNTT.major_id,
-      enrollment_year: 2023,
-      class_name: 'CNTT-K23',
-    },
-  });
-
-  const student3User = await prisma.user.upsert({
-    where: { email: 'sv003@school.edu.vn' },
-    update: { password_hash: PASSWORD_HASH },
-    create: {
-      email: 'sv003@school.edu.vn',
-      password_hash: PASSWORD_HASH,
-      is_active: true,
-    },
-  });
-  await prisma.student.upsert({
-    where: { student_code: 'SV003' },
-    update: {},
-    create: {
-      user_id: student3User.user_id,
-      student_code: 'SV003',
-      full_name: 'Lê Văn C',
-      major_id: majorKT.major_id,
-      enrollment_year: 2022,
-      class_name: 'KT-K22',
-    },
-  });
-
-  const student4User = await prisma.user.upsert({
-    where: { email: 'sv004@school.edu.vn' },
-    update: { password_hash: PASSWORD_HASH },
-    create: {
-      email: 'sv004@school.edu.vn',
-      password_hash: PASSWORD_HASH,
-      is_active: true,
-    },
-  });
-  await prisma.student.upsert({
-    where: { student_code: 'SV004' },
-    update: {},
-    create: {
-      user_id: student4User.user_id,
-      student_code: 'SV004',
-      full_name: 'Phạm Thị D',
-      major_id: majorQTKD.major_id,
-      enrollment_year: 2023,
-      class_name: 'QTKD-K23',
-    },
-  });
-  console.log('✅ Students created: SV001–SV004 (password: password123)');
-
-  // 5. Courses
-  const course1 = await prisma.course.upsert({
-    where: { course_code: 'CS101' },
-    update: {},
-    create: {
-      course_code: 'CS101',
-      course_name: 'Lập trình cơ bản',
-      lecturer_id: teacher1.user_id,
-      major_id: majorCNTT.major_id,
-      description: 'Môn học nhập môn lập trình',
-      credits: 3,
-      semester: 'HK1',
-      academic_year: '2024-2025',
-    },
-  });
-
-  const course2 = await prisma.course.upsert({
-    where: { course_code: 'CS201' },
-    update: {},
-    create: {
-      course_code: 'CS201',
-      course_name: 'Cơ sở dữ liệu',
-      lecturer_id: teacher1.user_id,
-      major_id: majorCNTT.major_id,
-      description: 'Môn học cơ sở dữ liệu',
-      credits: 4,
-      semester: 'HK2',
-      academic_year: '2024-2025',
-    },
-  });
-
-  const course3 = await prisma.course.upsert({
-    where: { course_code: 'KT101' },
-    update: {},
-    create: {
-      course_code: 'KT101',
-      course_name: 'Nguyên lý kế toán',
-      lecturer_id: teacher2.user_id,
-      major_id: majorKT.major_id,
-      description: 'Môn học nguyên lý kế toán',
-      credits: 3,
-      semester: 'HK1',
-      academic_year: '2024-2025',
-    },
-  });
-
-  const course4 = await prisma.course.upsert({
-    where: { course_code: 'QT101' },
-    update: {},
-    create: {
-      course_code: 'QT101',
-      course_name: 'Quản trị học',
-      lecturer_id: teacher3.user_id,
-      major_id: majorQTKD.major_id,
-      description: 'Môn học quản trị học',
-      credits: 3,
-      semester: 'HK1',
-      academic_year: '2024-2025',
-    },
-  });
-  console.log('✅ Courses created: CS101, CS201, KT101, QT101');
-
-  // 6. Books (use placeholder file paths - backend serves /uploads/...)
-  const book1 =
-    (await prisma.book.findFirst({ where: { title: 'Lập trình C cơ bản' } })) ??
-    (await prisma.book.create({
-      data: {
-        title: 'Lập trình C cơ bản',
-        description: 'Giáo trình lập trình C cho sinh viên CNTT',
-        price: 50000,
-        file_url: '/uploads/books/book-1769643861893-532339762.pdf',
-        cover_image: '/uploads/covers/cover-1769644548577-614568135.jpg',
-        pages: 250,
-        language: 'vi',
-        approval_status: 'APPROVED',
-        visibility: 'COURSE',
-      },
-    }));
-
-  const book2 =
-    (await prisma.book.findFirst({ where: { title: 'Cơ sở dữ liệu' } })) ??
-    (await prisma.book.create({
-      data: {
-        title: 'Cơ sở dữ liệu',
-        description: 'Giáo trình cơ sở dữ liệu',
-        price: 75000,
-        file_url: '/uploads/books/book-1769644019951-909575216.pdf',
-        pages: 320,
-        language: 'vi',
-        approval_status: 'APPROVED',
-        visibility: 'COURSE',
-      },
-    }));
-
-  const book3 =
-    (await prisma.book.findFirst({ where: { title: 'Nguyên lý kế toán' } })) ??
-    (await prisma.book.create({
-      data: {
-        title: 'Nguyên lý kế toán',
-        description: 'Giáo trình nguyên lý kế toán',
-        price: 60000,
-        file_url: '/uploads/books/book-1769644510480-346585184.pdf',
-        pages: 280,
-        language: 'vi',
-        approval_status: 'APPROVED',
-        visibility: 'COURSE',
-      },
-    }));
-
-  const book4 =
-    (await prisma.book.findFirst({ where: { title: 'Quản trị học đại cương' } })) ??
-    (await prisma.book.create({
-      data: {
-        title: 'Quản trị học đại cương',
-        description: 'Giáo trình quản trị học',
-        price: 55000,
-        file_url: '/uploads/books/book-1769645050033-949267862.pdf',
-        pages: 200,
-        language: 'vi',
-        approval_status: 'APPROVED',
-        visibility: 'COURSE',
-      },
-    }));
-  console.log('✅ Books created');
-
-  // 7. Book authors (link lecturers to books)
-  await prisma.book_author.upsert({
-    where: {
-      lecturer_id_book_id: { lecturer_id: teacher1.user_id, book_id: book1.book_id },
-    },
-    update: {},
-    create: {
-      lecturer_id: teacher1.user_id,
-      book_id: book1.book_id,
-      contribution_role: 'Tác giả chính',
-    },
-  }).catch(() => {});
-
-  await prisma.book_author.create({
-    data: {
-      lecturer_id: teacher1.user_id,
-      book_id: book2.book_id,
-      contribution_role: 'Tác giả',
-    },
-  }).catch(() => {});
-
-  await prisma.book_author.create({
-    data: {
-      lecturer_id: teacher2.user_id,
-      book_id: book3.book_id,
-      contribution_role: 'Tác giả',
-    },
-  }).catch(() => {});
-
-  await prisma.book_author.create({
-    data: {
-      lecturer_id: teacher3.user_id,
-      book_id: book4.book_id,
-      contribution_role: 'Tác giả',
-    },
-  }).catch(() => {});
-  console.log('✅ Book authors linked');
-
-  // 8. Book-Major (link books to majors)
-  await prisma.book_major.upsert({
-    where: {
-      book_id_major_id: { book_id: book1.book_id, major_id: majorCNTT.major_id },
-    },
-    update: {},
-    create: { book_id: book1.book_id, major_id: majorCNTT.major_id, is_primary: true },
-  }).catch(() => {});
-
-  await prisma.book_major.create({
-    data: { book_id: book2.book_id, major_id: majorCNTT.major_id, is_primary: true },
-  }).catch(() => {});
-
-  await prisma.book_major.create({
-    data: { book_id: book3.book_id, major_id: majorKT.major_id, is_primary: true },
-  }).catch(() => {});
-
-  await prisma.book_major.create({
-    data: { book_id: book4.book_id, major_id: majorQTKD.major_id, is_primary: true },
-  }).catch(() => {});
-  console.log('✅ Book-Major linked');
-
-  // 9. Course-Book (link courses to books)
-  await prisma.course_book.upsert({
-    where: {
-      course_id_book_id: { course_id: course1.course_id, book_id: book1.book_id },
-    },
-    update: {},
-    create: { course_id: course1.course_id, book_id: book1.book_id, semester_used: 'HK1' },
-  }).catch(() => {});
-
-  await prisma.course_book.create({
-    data: { course_id: course2.course_id, book_id: book2.book_id, semester_used: 'HK2' },
-  }).catch(() => {});
-
-  await prisma.course_book.create({
-    data: { course_id: course3.course_id, book_id: book3.book_id, semester_used: 'HK1' },
-  }).catch(() => {});
-
-  await prisma.course_book.create({
-    data: { course_id: course4.course_id, book_id: book4.book_id, semester_used: 'HK1' },
-  }).catch(() => {});
-  console.log('✅ Course-Book linked');
-
-  // 10. Library (students owning some books)
-  const students = await prisma.student.findMany({ where: { student_code: { in: ['SV001', 'SV002', 'SV003'] } } });
-  for (const s of students) {
-    await prisma.library.upsert({
-      where: {
-        student_id_book_id: { student_id: s.user_id, book_id: book1.book_id },
-      },
-      update: {},
+  for (const spec of lecturerSpecs) {
+    const u = await prisma.user.upsert({
+      where: { email: spec.email },
+      update: { password_hash: PASSWORD_HASH },
       create: {
-        student_id: s.user_id,
-        book_id: book1.book_id,
-        reading_progress: s.student_code === 'SV001' ? 45 : 0,
+        email: spec.email,
+        password_hash: PASSWORD_HASH,
+        is_active: true,
       },
-    }).catch(() => {});
+    });
+    await prisma.lecturer.upsert({
+      where: { lecturer_code: spec.code },
+      update: {
+        full_name: spec.name,
+        major_id: byCode(spec.major).major_id,
+        title: spec.title,
+        is_admin: false,
+      },
+      create: {
+        user_id: u.user_id,
+        lecturer_code: spec.code,
+        full_name: spec.name,
+        major_id: byCode(spec.major).major_id,
+        title: spec.title,
+        is_admin: false,
+      },
+    });
   }
-  console.log('✅ Library entries created');
+  console.log('✅ Giảng viên: GV001 (Dược), GV002 (Điều dưỡng), GV003 (RHM)');
 
-  console.log('\n🎉 Seed completed successfully!');
-  console.log('\n--- Login credentials (password: password123) ---');
-  console.log('Admin:  admin@school.edu.vn  | lecturer_code: ADMIN001');
-  console.log('Teacher: gv1@school.edu.vn   | lecturer_code: GV001');
-  console.log('Teacher: gv2@school.edu.vn   | lecturer_code: GV002');
-  console.log('Teacher: gv3@school.edu.vn   | lecturer_code: GV003');
-  console.log('Student: sv001@school.edu.vn | student_code: SV001');
-  console.log('Student: sv002@school.edu.vn | student_code: SV002');
-  console.log('Student: sv003@school.edu.vn | student_code: SV003');
-  console.log('Student: sv004@school.edu.vn | student_code: SV004');
+  // 3 sinh viên — các ngành khác nhau
+  const studentSpecs = [
+    { code: 'SV001', email: 'sv001@school.edu.vn', name: 'Lê Thị Tâm', major: 'TLH', class_name: 'TLH-K24' },
+    { code: 'SV002', email: 'sv002@school.edu.vn', name: 'Võ Văn Phòng', major: 'YHDP', class_name: 'YHDP-K24' },
+    { code: 'SV003', email: 'sv003@school.edu.vn', name: 'Bùi Thị Sinh', major: 'KTYSC', class_name: 'KTYSC-K24' },
+  ] as const;
+
+  for (const spec of studentSpecs) {
+    const u = await prisma.user.upsert({
+      where: { email: spec.email },
+      update: { password_hash: PASSWORD_HASH },
+      create: {
+        email: spec.email,
+        password_hash: PASSWORD_HASH,
+        is_active: true,
+      },
+    });
+    await prisma.student.upsert({
+      where: { student_code: spec.code },
+      update: {
+        full_name: spec.name,
+        major_id: byCode(spec.major).major_id,
+        class_name: spec.class_name,
+      },
+      create: {
+        user_id: u.user_id,
+        student_code: spec.code,
+        full_name: spec.name,
+        major_id: byCode(spec.major).major_id,
+        enrollment_year: 2024,
+        class_name: spec.class_name,
+      },
+    });
+  }
+  console.log('✅ Sinh viên: SV001 (Tâm lý), SV002 (Y học dự phòng), SV003 (KTY sinh)');
+
+  console.log('\n🎉 Seed xong — không tạo sách / khóa học / thư viện.');
+  console.log('\n--- Đăng nhập (mật khẩu: password123) ---');
+  console.log('Admin:   admin@school.edu.vn  | ADMIN001 | Nguyễn Thị Bò');
+  console.log('GV:      gv1@school.edu.vn    | GV001');
+  console.log('GV:      gv2@school.edu.vn    | GV002');
+  console.log('GV:      gv3@school.edu.vn    | GV003');
+  console.log('SV:      sv001@school.edu.vn  | SV001');
+  console.log('SV:      sv002@school.edu.vn  | SV002');
+  console.log('SV:      sv003@school.edu.vn  | SV003');
 }
 
 main()

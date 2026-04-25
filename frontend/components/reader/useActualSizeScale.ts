@@ -27,15 +27,26 @@ export function useActualSizeScale(pdf: PDFDocumentProxy | null): ActualSizeScal
     }
 
     let cancelled = false
-    pdf
-      .getPage(1)
+
+    let getPagePromise: Promise<PDFPageProxy>
+    try {
+      getPagePromise = pdf.getPage(1)
+    } catch (err) {
+      console.warn('[useActualSizeScale] getPage(1) sync throw:', err)
+      setResult({ scale: 1, pageWidth: null, pageHeight: null })
+      return
+    }
+
+    getPagePromise
       .then((page: PDFPageProxy) => {
         if (cancelled) return
         const vp = page.getViewport({ scale: 1 })
         setResult({ scale: 1, pageWidth: vp.width, pageHeight: vp.height })
       })
-      .catch(() => {
-        if (!cancelled) setResult({ scale: 1, pageWidth: null, pageHeight: null })
+      .catch((err) => {
+        if (cancelled) return
+        console.warn('[useActualSizeScale] getPage failed:', err)
+        setResult({ scale: 1, pageWidth: null, pageHeight: null })
       })
 
     return () => {

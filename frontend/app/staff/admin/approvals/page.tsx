@@ -13,13 +13,7 @@ import {
 } from '@/lib/api'
 import { Card, CardBody, CardHeader, ErrorBanner, Modal, PageHeader, Pill, PrimaryButton, SecondaryButton } from '@/components/staff/StaffUI'
 import { PAGINATION_PAGE_SIZE } from '@/lib/constants'
-
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'
-
-function coverUrl(path: string | undefined): string {
-  if (!path) return ''
-  return `${API_BASE}${path.startsWith('/') ? '' : '/'}${path}`
-}
+import { publicUploadUrl } from '@/lib/publicUrl'
 
 export default function AdminApprovalsPage() {
   const [items, setItems] = useState<AdminApprovalQueueItem[] | null>(null)
@@ -309,7 +303,7 @@ export default function AdminApprovalsPage() {
                   <div className="w-16 h-20 relative flex-shrink-0 bg-slate-100 dark:bg-slate-700 rounded-lg overflow-hidden">
                     {it.book.cover_image ? (
                       <Image
-                        src={coverUrl(it.book.cover_image)}
+                        src={publicUploadUrl(it.book.cover_image)}
                         alt={it.book.title}
                         fill
                         className="object-cover"

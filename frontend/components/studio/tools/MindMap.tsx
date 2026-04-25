@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
-import { getStudioMindmap, type StudioMindmapResponse } from '@/lib/api'
+import { clearStudioCache, getStudioMindmap, type StudioMindmapResponse } from '@/lib/api'
 
 interface MindMapProps {
   bookId: number
@@ -11,6 +11,7 @@ interface MindMapProps {
 export function MindMap({ bookId, onOutput }: MindMapProps) {
   const [data, setData] = useState<StudioMindmapResponse | null>(null)
   const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -32,9 +33,23 @@ export function MindMap({ bookId, onOutput }: MindMapProps) {
     }
   }, [bookId])
 
+  const handleRefreshFromServer = async () => {
+    try {
+      setRefreshing(true)
+      setError(null)
+      await clearStudioCache(bookId)
+      const res = await getStudioMindmap(bookId)
+      setData(res)
+    } catch (e: any) {
+      setError(e?.message || 'Không làm mới được sơ đồ.')
+    } finally {
+      setRefreshing(false)
+    }
+  }
+
   useEffect(() => {
     if (!data) return
-    if (data.html) {
+    if (data.source === 'gradio' && data.html) {
       onOutput?.('Sơ đồ tư duy AI đã tạo từ Gradio.')
       return
     }
@@ -45,13 +60,36 @@ export function MindMap({ bookId, onOutput }: MindMapProps) {
 
   const view = useMemo(() => {
     if (!data) return null
-    if (data.html) {
+    if (data.source === 'gradio' && data.html) {
+      const html = data.html
       return (
-        <iframe
-          title="Sơ đồ tư duy (xem nhúng)"
-          srcDoc={data.html}
-          className="h-[480px] w-full rounded-xl border border-emerald-500/40 bg-white"
-        />
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex rounded-full px-3 py-1 text-xs font-semibold bg-emerald-500/20 text-emerald-200 border border-emerald-500/40">
+              AI sinh từ Gradio
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const blob = new Blob([html], { type: 'text/html;charset=utf-8' })
+                const url = URL.createObjectURL(blob)
+                window.open(url, '_blank', 'noopener,noreferrer')
+                window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
+              }}
+              className="rounded-lg border border-emerald-600/60 bg-emerald-900/30 px-3 py-1.5 text-xs font-semibold text-emerald-100 hover:bg-emerald-900/50"
+            >
+              🔍 Xem toàn màn hình
+            </button>
+          </div>
+          <iframe
+            title="Sơ đồ tư duy"
+            srcDoc={html}
+            // Chỉ allow-scripts: tránh cảnh báo Chrome (scripts + same-origin ≈ có thể thoát sandbox).
+            // Markmap tải từ CDN tuyệt đối thường vẫn chạy; nếu thiếu tính năng → "Xem toàn màn hình".
+            sandbox="allow-scripts"
+            className="w-full h-[500px] rounded-lg border border-emerald-500/40 bg-white"
+          />
+        </div>
       )
     }
     if (!data.root || !data.nodes) return null
@@ -84,19 +122,13 @@ export function MindMap({ bookId, onOutput }: MindMapProps) {
   const sourceBadge = useMemo(() => {
     if (!data) return null
     if (data.source === 'gradio' && data.html) {
-      return { label: 'AI sinh từ Gradio', className: 'bg-emerald-500/20 text-emerald-200 border border-emerald-500/40' }
+      return null
     }
-    if (data.source === 'outline') {
-      return { label: 'Từ mục lục PDF', className: 'bg-emerald-500/20 text-emerald-200 border border-emerald-500/40' }
-    }
-    if (data.source === 'text_parse') {
-      return { label: 'Từ nội dung PDF', className: 'bg-amber-500/20 text-amber-200 border border-amber-500/40' }
-    }
-    return { label: 'Dữ liệu ước lượng', className: 'bg-slate-700 text-slate-200 border border-slate-600' }
+    return { label: 'Dữ liệu ước lượng', className: 'bg-slate-600/80 text-slate-200 border border-slate-500/60' }
   }, [data])
 
   const handleDownload = () => {
-    if (data?.html) {
+    if (data?.source === 'gradio' && data.html) {
       const blob = new Blob([data.html], { type: 'text/html;charset=utf-8' })
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
@@ -134,13 +166,22 @@ export function MindMap({ bookId, onOutput }: MindMapProps) {
 
   return (
     <div className="space-y-3">
-      {sourceBadge && (
-        <div className="flex">
+      <div className="flex flex-wrap items-center gap-2">
+        {sourceBadge && (
           <span className={`inline-flex rounded-full px-3 py-1 text-xs font-semibold ${sourceBadge.className}`}>
             {sourceBadge.label}
           </span>
-        </div>
-      )}
+        )}
+        <button
+          type="button"
+          onClick={handleRefreshFromServer}
+          disabled={loading || refreshing}
+          className="rounded-lg border border-slate-600 bg-slate-800 px-3 py-1 text-xs font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+          title="Xóa toàn bộ cache Studio (flashcard/quiz/mindmap) của giáo trình này rồi tải mindmap mới"
+        >
+          {refreshing ? 'Đang làm mới...' : 'Làm mới từ server'}
+        </button>
+      </div>
       {view}
       <button
         type="button"

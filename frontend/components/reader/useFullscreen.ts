@@ -1,55 +1,81 @@
 'use client'
 
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 export interface UseFullscreenOptions {
-  /** Callback when fullscreen state changes */
   onFullscreenChange?: (isFullscreen: boolean) => void
 }
 
 export interface UseFullscreenReturn {
-  /** Whether currently in fullscreen (viewport-filling) mode */
   isFullscreen: boolean
-  /** Enter fullscreen mode */
   enterFullscreen: () => void
-  /** Exit fullscreen mode */
   exitFullscreen: () => void
-  /** Toggle fullscreen mode */
   toggleFullscreen: () => void
-  /** Always supported (no browser API required) */
   isSupported: boolean
 }
 
 /**
- * Hook to manage "fullscreen" mode - fills the website viewport only.
- * Does NOT use the browser Fullscreen API; reader overlays the page with position:fixed.
+ * Dùng Fullscreen API của trình duyệt — toàn bộ trang web vào fullscreen thật.
+ * Lắng nghe sự kiện `fullscreenchange` để đồng bộ state khi người dùng nhấn Esc.
  */
 export function useFullscreen({ onFullscreenChange }: UseFullscreenOptions = {}): UseFullscreenReturn {
   const [isFullscreen, setIsFullscreen] = useState(false)
+  const callbackRef = useRef(onFullscreenChange)
+  callbackRef.current = onFullscreenChange
+
+  const isSupported =
+    typeof document !== 'undefined' &&
+    (document.documentElement.requestFullscreen != null ||
+      // @ts-expect-error — vendor prefix
+      document.documentElement.webkitRequestFullscreen != null)
+
+  useEffect(() => {
+    const handler = () => {
+      const active =
+        document.fullscreenElement != null ||
+        // @ts-expect-error — vendor prefix
+        document.webkitFullscreenElement != null
+      setIsFullscreen(active)
+      callbackRef.current?.(active)
+    }
+    document.addEventListener('fullscreenchange', handler)
+    document.addEventListener('webkitfullscreenchange', handler)
+    return () => {
+      document.removeEventListener('fullscreenchange', handler)
+      document.removeEventListener('webkitfullscreenchange', handler)
+    }
+  }, [])
 
   const enterFullscreen = useCallback(() => {
-    setIsFullscreen(true)
-    onFullscreenChange?.(true)
-  }, [onFullscreenChange])
+    const el = document.documentElement
+    if (el.requestFullscreen) {
+      el.requestFullscreen().catch(() => {})
+    } else {
+      // @ts-expect-error — Safari
+      el.webkitRequestFullscreen?.()
+    }
+  }, [])
 
   const exitFullscreen = useCallback(() => {
-    setIsFullscreen(false)
-    onFullscreenChange?.(false)
-  }, [onFullscreenChange])
+    if (document.exitFullscreen) {
+      document.exitFullscreen().catch(() => {})
+    } else {
+      // @ts-expect-error — Safari
+      document.webkitExitFullscreen?.()
+    }
+  }, [])
 
   const toggleFullscreen = useCallback(() => {
-    setIsFullscreen((prev) => {
-      const next = !prev
-      onFullscreenChange?.(next)
-      return next
-    })
-  }, [onFullscreenChange])
+    const active =
+      document.fullscreenElement != null ||
+      // @ts-expect-error — vendor prefix
+      document.webkitFullscreenElement != null
+    if (active) {
+      exitFullscreen()
+    } else {
+      enterFullscreen()
+    }
+  }, [enterFullscreen, exitFullscreen])
 
-  return {
-    isFullscreen,
-    enterFullscreen,
-    exitFullscreen,
-    toggleFullscreen,
-    isSupported: true,
-  }
+  return { isFullscreen, enterFullscreen, exitFullscreen, toggleFullscreen, isSupported }
 }

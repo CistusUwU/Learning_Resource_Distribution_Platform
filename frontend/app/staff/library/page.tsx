@@ -5,14 +5,7 @@ import { getGlobalLibraryBooks, type StaffBook } from '@/lib/api'
 import { Card, CardBody, ErrorBanner, Modal, PageHeader, Pill, SecondaryButton } from '@/components/staff/StaffUI'
 import { PAGINATION_PAGE_SIZE } from '@/lib/constants'
 import Image from 'next/image'
-
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'
-
-function coverUrl(path: string | undefined): string {
-  if (!path) return ''
-  const base = API_BASE
-  return `${base}${path.startsWith('/') ? '' : '/'}${path}`
-}
+import { publicUploadUrl } from '@/lib/publicUrl'
 
 type LayoutMode = 'grid' | 'list' | 'detail'
 
@@ -201,7 +194,7 @@ export default function StaffGlobalLibraryPage() {
                   <div className="aspect-[3/4] relative bg-slate-100 dark:bg-slate-700">
                     {book.cover_image ? (
                       <Image
-                        src={coverUrl(book.cover_image)}
+                        src={publicUploadUrl(book.cover_image)}
                         alt={book.title}
                         fill
                         className="object-cover"
@@ -278,7 +271,7 @@ export default function StaffGlobalLibraryPage() {
                       <div className="w-16 h-20 relative flex-shrink-0 bg-slate-100 dark:bg-slate-700 rounded-lg overflow-hidden">
                         {book.cover_image ? (
                           <Image
-                            src={coverUrl(book.cover_image)}
+                            src={publicUploadUrl(book.cover_image)}
                             alt={book.title}
                             fill
                             className="object-cover"
@@ -350,7 +343,7 @@ export default function StaffGlobalLibraryPage() {
                       <div className="w-32 h-44 relative flex-shrink-0 bg-slate-100 dark:bg-slate-700 rounded-xl overflow-hidden">
                         {book.cover_image ? (
                           <Image
-                            src={coverUrl(book.cover_image)}
+                            src={publicUploadUrl(book.cover_image)}
                             alt={book.title}
                             fill
                             className="object-cover"
@@ -496,7 +489,7 @@ export default function StaffGlobalLibraryPage() {
               <div className="w-48 h-64 relative flex-shrink-0 bg-slate-100 dark:bg-slate-700 rounded-xl overflow-hidden">
                 {selected.cover_image ? (
                   <Image
-                    src={coverUrl(selected.cover_image)}
+                    src={publicUploadUrl(selected.cover_image)}
                     alt={selected.title}
                     fill
                     className="object-cover"

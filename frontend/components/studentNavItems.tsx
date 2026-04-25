@@ -56,7 +56,7 @@ export const studentNavItems: NavItem[] = [
   },
   {
     path: '/student/purchase-history',
-    label: 'Lịch sử mua hàng',
+    label: 'Đơn hàng / Thanh toán',
     icon: (
       <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
         <path

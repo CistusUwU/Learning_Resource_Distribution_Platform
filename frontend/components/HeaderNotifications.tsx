@@ -2,7 +2,15 @@
 
 import { useState, useEffect, useRef } from 'react'
 import Link from 'next/link'
-import { getCurrentUser, getStudentOrders, getStaffBooks, type User, type StudentOrder, type StaffBook } from '@/lib/api'
+import {
+  getCurrentUser,
+  getStudentOrders,
+  getStaffBooks,
+  getStudentCheckoutPath,
+  type User,
+  type StudentOrder,
+  type StaffBook,
+} from '@/lib/api'
 
 export interface NotificationItem {
   id: string
@@ -53,11 +61,12 @@ async function fetchNotifications(user: User): Promise<NotificationItem[]> {
       return t2 - t1
     })
     sorted.slice(0, 15).forEach((o: StudentOrder) => {
+      const isPending = o.status === 'PENDING'
       items.push({
         id: `order-${o.order_id}`,
         title: `Đơn hàng #${o.order_code}`,
         message: formatOrderStatus(o.status),
-        link: '/student/purchase-history',
+        link: isPending ? getStudentCheckoutPath(o.order_code, o.total_amount) : '/student/purchase-history',
         time: formatTime(o.created_at),
       })
     })

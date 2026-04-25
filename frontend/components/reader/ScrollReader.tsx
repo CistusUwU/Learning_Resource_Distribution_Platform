@@ -3,8 +3,8 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { Document } from 'react-pdf'
 import { PdfPage } from './PdfPage'
-import { useActualSizeScale } from './useActualSizeScale'
 import { useFitToScreenScale } from './useFitToScreenScale'
+import { useFitToWidthScale } from './useFitToWidthScale'
 import { useScrollPageDetection } from './useScrollPageDetection'
 import { usePageWindow } from './usePageWindow'
 
@@ -27,7 +27,7 @@ export interface ScrollReaderProps {
   setCurrentPage: (page: number) => void
   /** Whether in fullscreen mode */
   isFullscreen?: boolean
-  /** Zoom level 50-300 (100 = actual size), normal mode only */
+  /** 50–300; 100 = vừa khung ngang (trên nền scale fit-width của vùng cuộn) */
   zoomLevel?: number
   /** Fullscreen zoom multiplier (1 = fit-to-screen), Ctrl+scroll */
   fullscreenZoom?: number
@@ -38,7 +38,7 @@ const MemoizedPdfPage = memo(PdfPage)
 
 /**
  * Cuộn (Scroll) Reading Mode:
- * - Normal: fit-to-width, scrollable page stack, scroll position determines page
+ * - Normal: fit-to-width (100% zoom = full content width), scroll stack, scroll sets current page
  * - Fullscreen: fit-to-screen, one page at a time, wheel switches pages
  */
 export function ScrollReader({
@@ -61,9 +61,12 @@ export function ScrollReader({
   const zoomAdjustRef = useRef<{ mouseX: number; mouseY: number; scrollLeft: number; scrollTop: number; oldZoom: number; newZoom: number } | null>(null)
   currentPageRef.current = currentPage
 
-  // Normal mode: actual size * zoom
-  const { scale: baseScale, pageHeight } = useActualSizeScale(pdf)
-  const actualScale = baseScale * (zoomLevel / 100)
+  // Normal mode: fit page width to scroll area (minus padding), then apply zoom %
+  const { scale: fitWidthScale, pageHeight } = useFitToWidthScale(scrollContainerRef, pdf)
+  const actualScale =
+    fitWidthScale != null && fitWidthScale > 0 && pageHeight != null
+      ? fitWidthScale * (zoomLevel / 100)
+      : null
   const { startPage, endPage } = usePageWindow({
     currentPage,
     totalPages,

@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import DashboardLayout from '@/components/DashboardLayout'
+import { PendingPaymentBanner } from '@/components/PendingPaymentBanner'
 import { 
   getCurrentUser, 
   getDashboardStats, 
@@ -87,6 +88,7 @@ export default function StudentDashboardPage() {
     <DashboardLayout>
       <div className="p-4 lg:p-10">
           <div className="space-y-8 pb-10">
+            <PendingPaymentBanner />
             {/* Hero Section */}
             <div className="hero-gradient p-10 rounded-[3rem] text-white flex flex-col md:flex-row justify-between items-center shadow-2xl relative overflow-hidden">
               <div className="relative z-10 space-y-6">

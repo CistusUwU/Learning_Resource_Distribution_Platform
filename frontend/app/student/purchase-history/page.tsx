@@ -5,14 +5,14 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import DashboardLayout from '@/components/DashboardLayout'
 import BookCover from '@/components/BookCover'
-import { getStudentOrders, getAuthToken, removeAuthToken, type StudentOrder } from '@/lib/api'
-
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'
-
-function coverUrl(path: string | undefined | null): string {
-  if (!path || path.startsWith('http')) return path || ''
-  return `${API_BASE}${path.startsWith('/') ? '' : '/'}${path}`
-}
+import {
+  getStudentOrders,
+  getAuthToken,
+  removeAuthToken,
+  getStudentCheckoutPath,
+  type StudentOrder,
+} from '@/lib/api'
+import { publicUploadUrl } from '@/lib/publicUrl'
 
 function formatVnd(value: string | number): string {
   const n = typeof value === 'string' ? parseFloat(value) : value
@@ -107,10 +107,10 @@ export default function StudentPurchaseHistoryPage() {
               Về trang chủ
             </Link>
             <h1 className="text-2xl md:text-3xl font-black text-slate-900 dark:text-slate-100 tracking-tight">
-              Lịch sử mua hàng
+              Đơn hàng &amp; thanh toán
             </h1>
             <p className="text-slate-500 dark:text-slate-400 text-sm mt-1">
-              Các đơn hàng bạn đã đặt và đã thanh toán.
+              Gồm đơn chờ thanh toán và đơn đã hoàn tất. Nếu thanh toán VNPay lỗi hoặc bạn thoát giữa chừng, dùng nút &quot;Tiếp tục thanh toán&quot; bên dưới.
             </p>
           </div>
 
@@ -129,7 +129,7 @@ export default function StudentPurchaseHistoryPage() {
               </div>
               <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100 mb-2">Chưa có đơn hàng</h2>
               <p className="text-slate-500 dark:text-slate-400 text-sm mb-6 max-w-sm mx-auto">
-                Khi bạn mua sách và thanh toán thành công, đơn hàng sẽ hiển thị tại đây.
+                Chưa có đơn nào. Khi đặt hàng từ giỏ (kể cả đang chờ thanh toán), đơn sẽ xuất hiện tại đây để bạn thanh toán lại nếu cần.
               </p>
               <Link
                 href="/student/store"
@@ -166,13 +166,21 @@ export default function StudentPurchaseHistoryPage() {
                         {statusLabel(order.status)}
                       </span>
                     </div>
-                    <div className="flex items-center gap-4 text-sm">
+                    <div className="flex flex-wrap items-center gap-3 sm:gap-4 text-sm">
                       <span className="text-slate-500 dark:text-slate-400">
                         {formatDate(order.created_at)}
                       </span>
                       <span className="font-black text-slate-900 dark:text-slate-100">
                         {formatVnd(order.total_amount)}
                       </span>
+                      {order.status === 'PENDING' && (
+                        <Link
+                          href={getStudentCheckoutPath(order.order_code, order.total_amount)}
+                          className="inline-flex items-center rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold px-3 py-2 shadow-sm transition-colors"
+                        >
+                          Tiếp tục thanh toán
+                        </Link>
+                      )}
                     </div>
                   </div>
                   <ul className="divide-y divide-slate-100 dark:divide-slate-700">
@@ -183,7 +191,7 @@ export default function StudentPurchaseHistoryPage() {
                           className="flex-shrink-0 w-14 h-20 rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-700"
                         >
                           <BookCover
-                            src={coverUrl(item.book?.cover_image)}
+                            src={publicUploadUrl(item.book?.cover_image)}
                             alt={item.book?.title ?? ''}
                             className="w-full h-full object-cover"
                             title={item.book?.title ?? ''}

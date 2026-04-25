@@ -25,7 +25,11 @@
     "prisma:push": "prisma db push",
     "prisma:pull": "prisma db pull",
     "prisma:seed": "prisma db seed",
-    "reset:library": "prisma db execute --file scripts/reset-library.sql"
+    "db:reset": "prisma migrate reset --force",
+    "db:truncate-data": "prisma db execute --file scripts/truncate-all-data.sql",
+    "db:fresh-seed": "npm run db:truncate-data && npm run prisma:seed",
+    "reset:library": "prisma db execute --file scripts/reset-library.sql",
+    "clear:studio-cache": "prisma db execute --file scripts/clear-studio-cache.sql"
   },
   "prisma": {
     "seed": "ts-node --compiler-options {\"module\":\"CommonJS\"} prisma/seed.ts"
@@ -38,9 +42,11 @@
     "@nestjs/passport": "^10.0.2",
     "@nestjs/platform-express": "^10.0.0",
     "@prisma/client": "^5.6.0",
+    "@supabase/supabase-js": "^2.101.1",
     "bcrypt": "^5.1.1",
     "class-transformer": "^0.5.1",
     "class-validator": "^0.14.0",
+    "cloudinary": "^2.9.0",
     "dayjs": "^1.11.19",
     "passport": "^0.6.0",
     "passport-google-oauth20": "^2.0.0",

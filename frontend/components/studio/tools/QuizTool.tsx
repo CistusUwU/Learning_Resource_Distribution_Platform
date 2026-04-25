@@ -1,7 +1,7 @@
 'use client'
 
 import { useMemo, useState } from 'react'
-import { createStudioQuiz, type StudioQuizQuestion } from '@/lib/api'
+import { clearStudioCache, createStudioQuiz, getStudioCacheStatus, type StudioQuizQuestion } from '@/lib/api'
 
 interface QuizToolProps {
   bookId: number
@@ -18,11 +18,26 @@ export function QuizTool({ bookId, onOutput }: QuizToolProps) {
   const [questions, setQuestions] = useState<StudioQuizQuestion[]>([])
   const [answers, setAnswers] = useState<Record<string, string>>({})
   const [submitted, setSubmitted] = useState(false)
+  const [preparingHint, setPreparingHint] = useState<string | null>(null)
 
-  const createQuiz = async () => {
+  const createQuiz = async (clearCacheFirst: boolean) => {
     try {
       setLoading(true)
       setError(null)
+      setPreparingHint(null)
+      if (!clearCacheFirst) {
+        try {
+          const st = await getStudioCacheStatus(bookId)
+          if (!st.quiz.ready) {
+            setPreparingHint('Đang chuẩn bị dữ liệu, vui lòng chờ...')
+          }
+        } catch {
+          // im lặng
+        }
+      }
+      if (clearCacheFirst) {
+        await clearStudioCache(bookId)
+      }
       const res = await createStudioQuiz(bookId, count, type)
       setQuestions(res.questions)
       setAnswers({})
@@ -31,6 +46,7 @@ export function QuizTool({ bookId, onOutput }: QuizToolProps) {
     } catch (e: any) {
       setError(e?.message || 'Không tạo được đề kiểm tra.')
     } finally {
+      setPreparingHint(null)
       setLoading(false)
     }
   }
@@ -63,14 +79,35 @@ export function QuizTool({ bookId, onOutput }: QuizToolProps) {
         </select>
       </div>
 
-      <button
-        type="button"
-        onClick={createQuiz}
-        disabled={loading}
-        className="w-full rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-bold py-2.5"
-      >
-        {loading ? 'Đang tạo đề kiểm tra...' : 'Tạo đề'}
-      </button>
+      <div className="flex flex-col gap-2 sm:flex-row">
+        <button
+          type="button"
+          onClick={() => createQuiz(false)}
+          disabled={loading}
+          className="flex-1 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-bold py-2.5"
+        >
+          {loading ? 'Đang tạo...' : 'Tạo đề'}
+        </button>
+        <button
+          type="button"
+          onClick={() => createQuiz(true)}
+          disabled={loading}
+          className="rounded-lg border border-slate-600 bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-slate-100 text-sm font-semibold px-4 py-2.5"
+          title="Xóa toàn bộ cache Studio (flashcard/quiz/mindmap) của giáo trình này rồi tạo đề mới"
+        >
+          Tạo đề mới
+        </button>
+      </div>
+      <p className="text-xs text-slate-500">
+        &quot;Tạo đề&quot; dùng bản đã lưu trên server (24h). Chọn &quot;Tạo đề mới&quot; nếu cần dữ liệu mới từ Gradio.
+      </p>
+
+      {preparingHint && loading && (
+        <div className="rounded-xl border border-slate-600 bg-slate-800/80 p-3 text-sm text-slate-200 flex items-center gap-2">
+          <span className="inline-block h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-slate-400 border-r-transparent" />
+          {preparingHint}
+        </div>
+      )}
 
       {error && <div className="rounded-xl border border-rose-800 bg-rose-950/30 p-3 text-sm text-rose-200">{error}</div>}
 

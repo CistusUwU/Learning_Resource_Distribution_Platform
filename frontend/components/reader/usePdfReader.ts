@@ -68,6 +68,8 @@ export function usePdfReader({
   const [error, setError] = useState<string | null>(null)
   const [containerWidth, setContainerWidth] = useState<number | null>(null)
   const containerRef = useRef<HTMLDivElement | null>(null)
+  /** Đồng bộ với document hiện tại để cleanup destroy khi đổi src / unmount. */
+  const pdfRef = useRef<PDFDocumentProxy | null>(null)
 
   const setCurrentPage = useCallback((page: number) => {
     setCurrentPageState((prev) => {
@@ -132,7 +134,28 @@ export function usePdfReader({
     return () => document.removeEventListener('selectionchange', handleSelectionChange)
   }, [])
 
+  // Đổi URL PDF: reset state; instance cũ được destroy ở effect cleanup bên dưới.
+  useEffect(() => {
+    setPdf(null)
+    pdfRef.current = null
+    setTotalPages(0)
+    setCurrentPageState(1)
+    setIsLoading(true)
+    setError(null)
+  }, [src])
+
+  useEffect(() => {
+    return () => {
+      const d = pdfRef.current
+      pdfRef.current = null
+      if (d) {
+        void d.destroy().catch(() => {})
+      }
+    }
+  }, [src])
+
   const onDocumentLoadSuccess = useCallback((doc: PDFDocumentProxy) => {
+    pdfRef.current = doc
     setPdf(doc)
     setTotalPages(doc.numPages)
     setCurrentPageState(1)
@@ -143,6 +166,7 @@ export function usePdfReader({
   const onDocumentLoadError = useCallback((err: Error) => {
     setError(err?.message || 'Failed to load PDF')
     setIsLoading(false)
+    pdfRef.current = null
     setPdf(null)
   }, [])
 

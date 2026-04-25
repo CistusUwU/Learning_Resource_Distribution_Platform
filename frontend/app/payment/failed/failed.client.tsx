@@ -2,6 +2,7 @@
 
 import { useEffect } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
+import Link from 'next/link'
 
 const RESPONSE_MESSAGES: Record<string, string> = {
   '07': 'Giao dịch bị nghi ngờ gian lận',
@@ -38,13 +39,24 @@ export function PaymentFailedClient() {
         <h1 className="text-xl font-semibold text-slate-800 dark:text-slate-200 mb-2">Thanh toán thất bại</h1>
         <p className="text-slate-600 dark:text-slate-400 mb-6">{message}</p>
         {code && <p className="text-sm text-slate-500 dark:text-slate-500 mb-4">Mã lỗi: {code}</p>}
-        <button
-          type="button"
-          onClick={() => router.back()}
-          className="inline-block rounded-lg bg-slate-600 hover:bg-slate-700 text-white font-medium py-2.5 px-6"
-        >
-          Thử lại
-        </button>
+        <div className="flex flex-col sm:flex-row gap-3 justify-center items-stretch sm:items-center">
+          <Link
+            href="/student/purchase-history"
+            className="inline-block rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-medium py-2.5 px-6 text-center"
+          >
+            Đơn hàng — tiếp tục thanh toán
+          </Link>
+          <button
+            type="button"
+            onClick={() => router.back()}
+            className="inline-block rounded-lg bg-slate-600 hover:bg-slate-700 text-white font-medium py-2.5 px-6"
+          >
+            Quay lại
+          </button>
+        </div>
+        <p className="text-xs text-slate-500 dark:text-slate-400 mt-4">
+          Đơn vẫn ở trạng thái chờ thanh toán; bạn không cần thêm lại sách vào giỏ.
+        </p>
       </div>
     </div>
   )

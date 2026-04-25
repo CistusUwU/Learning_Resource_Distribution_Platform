@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Controller,
   Get,
   Post,
@@ -10,6 +11,9 @@ import {
   UseInterceptors,
   UploadedFile,
 } from '@nestjs/common';
+import { readFileSync, statSync } from 'fs';
+import { unlink } from 'fs/promises';
+import { join } from 'path';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { StaffService } from './staff.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -18,12 +22,22 @@ import { Roles } from '../auth/decorators/roles.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { CreateBookDto, SubmitBookDto, AdoptBookDto, UpdateBookDto } from './dto/create-book.dto';
 import { pdfUploadOptions, coverImageUploadOptions } from './upload.config';
+import { CloudinaryService } from '../cloudinary/cloudinary.service';
+import { PdfCompressService } from '../cloudinary/pdf-compress.service';
+import { SupabaseStorageService } from '../storage/supabase-storage.service';
+
+const NINE_MB = 9 * 1024 * 1024;
 
 @Controller('staff')
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles(UserRole.STAFF)
 export class StaffController {
-  constructor(private readonly staffService: StaffService) {}
+  constructor(
+    private readonly staffService: StaffService,
+    private readonly cloudinaryService: CloudinaryService,
+    private readonly supabaseStorage: SupabaseStorageService,
+    private readonly pdfCompress: PdfCompressService,
+  ) {}
 
   @Get('dashboard/widgets')
   async getDashboardWidgets(@CurrentUser() user: any) {
@@ -128,8 +142,56 @@ export class StaffController {
     if (!file) {
       throw new Error('No file uploaded');
     }
+    const localPath = join(process.cwd(), 'uploads', 'books', file.filename);
+    const localUrl = `/uploads/books/${file.filename}`;
+
+    if (this.supabaseStorage.isConfigured()) {
+      try {
+        const st = statSync(localPath);
+        const buffer =
+          st.size > NINE_MB
+            ? await this.pdfCompress.compressPdf(localPath)
+            : Buffer.from(readFileSync(localPath));
+        const publicUrl = await this.supabaseStorage.uploadPdfBuffer(buffer, file.originalname || file.filename);
+        try {
+          await unlink(localPath);
+        } catch {
+          /* ignore */
+        }
+        return {
+          file_url: publicUrl,
+          file_name: file.originalname,
+          file_size: file.size,
+        };
+      } catch (e) {
+        throw new BadRequestException(
+          `Upload Supabase thất bại: ${(e as Error).message}. File vẫn lưu local tại ${localUrl}.`,
+        );
+      }
+    }
+
+    if (this.cloudinaryService.isConfigured()) {
+      try {
+        const secureUrl = await this.cloudinaryService.uploadPdf(localPath);
+        try {
+          await unlink(localPath);
+        } catch {
+          /* ignore */
+        }
+        return {
+          file_url: secureUrl,
+          file_name: file.originalname,
+          file_size: file.size,
+        };
+      } catch (e) {
+        throw new BadRequestException(
+          `Upload Cloudinary thất bại: ${(e as Error).message}. File vẫn lưu local tại ${localUrl}.`,
+        );
+      }
+    }
+
     return {
-      file_url: `/uploads/books/${file.filename}`,
+      file_url: localUrl,
       file_name: file.originalname,
       file_size: file.size,
     };

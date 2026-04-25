@@ -40,6 +40,10 @@ export async function GET(
       )
     }
 
+    if (/^https?:\/\//i.test(filePath)) {
+      return NextResponse.redirect(filePath, 302)
+    }
+
     const pdfUrl = `${UPLOADS_BASE}${filePath.startsWith('/') ? '' : '/'}${filePath}`
     const pdfRes = await fetch(pdfUrl)
     // 204 No Content hoặc không ok → báo lỗi (PDF.js cần 200 + body)

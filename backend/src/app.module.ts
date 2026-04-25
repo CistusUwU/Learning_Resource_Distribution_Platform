@@ -16,6 +16,9 @@ import { PaymentModule } from './payment/payment.module';
 import { TransactionModule } from './transaction/transaction.module';
 import { RevenueModule } from './revenue/revenue.module';
 import { StudioModule } from './studio/studio.module';
+import { PublicUploadsController } from './public-uploads.controller';
+import { CloudinaryModule } from './cloudinary/cloudinary.module';
+import { StorageModule } from './storage/storage.module';
 
 @Module({
   imports: [
@@ -23,6 +26,8 @@ import { StudioModule } from './studio/studio.module';
       isGlobal: true,
       envFilePath: '.env',
     }),
+    CloudinaryModule,
+    StorageModule,
     AuthModule,
     UsersModule,
     DashboardModule,
@@ -37,7 +42,7 @@ import { StudioModule } from './studio/studio.module';
     RevenueModule,
     StudioModule,
   ],
-  controllers: [AppController],
+  controllers: [AppController, PublicUploadsController],
   providers: [AppService, PrismaService],
   exports: [PrismaService],
 })

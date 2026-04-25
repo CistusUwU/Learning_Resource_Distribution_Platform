@@ -49,16 +49,25 @@ function CheckoutContent() {
   if (!orderId || !amount || amount <= 0) {
     return (
       <DashboardLayout>
-        <div className="p-4 lg:p-10 max-w-md mx-auto text-center">
-          <p className="text-slate-600 dark:text-slate-400 mb-4">
-            Thiếu thông tin đơn hàng. Vui lòng thanh toán từ giỏ hàng.
+        <div className="p-4 lg:p-10 max-w-md mx-auto text-center space-y-4">
+          <p className="text-slate-600 dark:text-slate-400">
+            Thiếu mã đơn hoặc số tiền. Sau khi đặt hàng, nếu bạn quay về trang chủ mà chưa thanh toán xong, mở{' '}
+            <strong>Đơn hàng &amp; thanh toán</strong> (menu bên trái) rồi bấm &quot;Tiếp tục thanh toán&quot;.
           </p>
-          <Link
-            href="/cart"
-            className="inline-block rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium py-2.5 px-6"
-          >
-            Về giỏ hàng
-          </Link>
+          <div className="flex flex-col sm:flex-row gap-3 justify-center">
+            <Link
+              href="/student/purchase-history"
+              className="inline-block rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-medium py-2.5 px-6"
+            >
+              Đơn hàng của tôi
+            </Link>
+            <Link
+              href="/cart"
+              className="inline-block rounded-lg border border-slate-300 dark:border-slate-600 text-slate-800 dark:text-slate-200 font-medium py-2.5 px-6 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              Giỏ hàng
+            </Link>
+          </div>
         </div>
       </DashboardLayout>
     );
@@ -67,12 +76,14 @@ function CheckoutContent() {
   return (
     <DashboardLayout>
       <div className="p-4 lg:p-10 max-w-2xl mx-auto">
-        <Link
-          href="/cart"
-          className="btn-link inline-flex items-center gap-2 mb-6"
-        >
-          ← Quay lại giỏ hàng
-        </Link>
+        <div className="flex flex-wrap gap-4 mb-6 text-sm">
+          <Link href="/student/purchase-history" className="btn-link inline-flex items-center gap-2">
+            ← Đơn hàng &amp; thanh toán
+          </Link>
+          <Link href="/cart" className="text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 font-semibold">
+            Giỏ hàng
+          </Link>
+        </div>
         <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100 mb-6">
           Thanh toán qua VNPay
         </h1>

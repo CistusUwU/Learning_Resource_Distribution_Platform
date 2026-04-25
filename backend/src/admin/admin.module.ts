@@ -2,10 +2,11 @@ import { Module } from '@nestjs/common';
 import { AdminController } from './admin.controller';
 import { AdminService } from './admin.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { MigratePdfsService } from '../cloudinary/migrate-pdfs.service';
 
 @Module({
   controllers: [AdminController],
-  providers: [AdminService, PrismaService],
+  providers: [AdminService, PrismaService, MigratePdfsService],
   exports: [AdminService],
 })
 export class AdminModule {}

@@ -1012,6 +1012,16 @@ export interface StudentOrder {
   order_item: StudentOrderItem[];
 }
 
+/** Đường dẫn trang thanh toán VNPay cho đơn PENDING (order_code + số tiền). */
+export function getStudentCheckoutPath(orderCode: string, totalAmount: string | number): string {
+  const n = typeof totalAmount === 'string' ? parseFloat(totalAmount) : Number(totalAmount);
+  const amount = Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+  const q = new URLSearchParams();
+  q.set('orderId', orderCode);
+  q.set('amount', String(amount));
+  return `/payment/checkout?${q.toString()}`;
+}
+
 export async function getStudentOrders(): Promise<StudentOrder[]> {
   const token = getAuthToken();
   if (!token) throw new Error('No authentication token');
@@ -1173,6 +1183,28 @@ export async function clearStudioCache(bookId: number): Promise<{ deleted: boole
   return studioFetch(`/studio/cache/${bookId}`, {
     method: 'DELETE',
   });
+}
+
+export interface StudioCacheStatusEntry {
+  ready: boolean;
+  cachedAt: string | null;
+}
+
+export interface StudioCacheStatusResponse {
+  flashcard: StudioCacheStatusEntry;
+  quiz: StudioCacheStatusEntry;
+}
+
+export async function prefetchStudio(bookId: number): Promise<{ status: 'processing' }> {
+  return studioFetch('/studio/prefetch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ bookId }),
+  });
+}
+
+export async function getStudioCacheStatus(bookId: number): Promise<StudioCacheStatusResponse> {
+  return studioFetch(`/studio/cache-status?bookId=${bookId}`);
 }
 
 export function getStudioFlashcardsStreamUrl(bookId: number): string {

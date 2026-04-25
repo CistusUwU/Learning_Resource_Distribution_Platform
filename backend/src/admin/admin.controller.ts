@@ -1,5 +1,6 @@
-import { Controller, Get, Post, Patch, Body, Param, Query, UseGuards } from '@nestjs/common';
+import { Controller, Delete, Get, Post, Patch, Body, Param, Query, UseGuards } from '@nestjs/common';
 import { AdminService } from './admin.service';
+import { MigratePdfsService } from '../cloudinary/migrate-pdfs.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard, UserRole } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
@@ -19,7 +20,10 @@ import {
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles(UserRole.ADMIN)
 export class AdminController {
-  constructor(private readonly adminService: AdminService) {}
+  constructor(
+    private readonly adminService: AdminService,
+    private readonly migratePdfsService: MigratePdfsService,
+  ) {}
 
   // Approvals
   @Get('approvals')
@@ -151,6 +155,18 @@ export class AdminController {
   @Get('audit-logs/export')
   async exportAuditLogs(@CurrentUser() user: any, @Query('format') format: string) {
     return this.adminService.exportAuditLogs(user.id, format);
+  }
+
+  /** Xóa toàn bộ cache Studio (flashcard, quiz, mindmap) trên mọi giáo trình. */
+  @Delete('studio-cache')
+  async clearStudioCache(@CurrentUser() user: any) {
+    return this.adminService.clearAllStudioCache(user.id);
+  }
+
+  /** Đẩy PDF local (/uploads/...) lên Cloudinary và cập nhật file_url (chỉ admin). */
+  @Post('migrate-pdfs')
+  async migratePdfs() {
+    return this.migratePdfsService.migratePdfs();
   }
 }
 

@@ -6,13 +6,7 @@ import Link from 'next/link'
 import DashboardLayout from '@/components/DashboardLayout'
 import BookCover from '@/components/BookCover'
 import { getUserLibrary, getAuthToken, removeAuthToken, type UserLibraryItem } from '@/lib/api'
-
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'
-
-function coverUrl(path: string | undefined | null): string {
-  if (!path || path.startsWith('http')) return path || ''
-  return `${API_BASE}${path.startsWith('/') ? '' : '/'}${path}`
-}
+import { publicUploadUrl } from '@/lib/publicUrl'
 
 export default function StudentMyBooksPage() {
   const router = useRouter()
@@ -128,7 +122,7 @@ export default function StudentMyBooksPage() {
                     <Link href={`/student/books/${item.book.id}/read`} className="block">
                       <div className="aspect-[3/4] relative bg-slate-100 dark:bg-slate-700">
                         <BookCover
-                          src={coverUrl(item.book.thumbnail_url)}
+                          src={publicUploadUrl(item.book.thumbnail_url)}
                           alt={item.book.title}
                           className="w-full h-full object-cover"
                           title={item.book.title}

@@ -16,6 +16,12 @@ import { ApprovalDto, TagDto, CategoryDto, StaffMemberDto, AuditLogDto } from '.
 export class AdminService {
   constructor(private prisma: PrismaService) {}
 
+  async clearAllStudioCache(userId: number): Promise<{ deleted: number }> {
+    await this.verifyAdmin(userId);
+    const result = await this.prisma.studioCache.deleteMany({});
+    return { deleted: result.count };
+  }
+
   private async verifyAdmin(userId: number): Promise<void> {
     const lecturer = await this.prisma.lecturer.findUnique({
       where: { user_id: userId },

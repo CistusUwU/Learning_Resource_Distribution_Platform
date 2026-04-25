@@ -1,29 +1,24 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import dynamic from 'next/dynamic'
 import { useParams, useRouter } from 'next/navigation'
 import Link from 'next/link'
 import DashboardLayout from '@/components/DashboardLayout'
-import { getAuthToken, updateReadingProgress } from '@/lib/api'
+import { ReaderShell } from '@/components/reader/ReaderShell'
+import {
+  getAuthToken,
+  getBook,
+  getStudioCacheStatus,
+  prefetchStudio,
+  updateReadingProgress,
+} from '@/lib/api'
 import { StudioPanel } from '@/components/studio/StudioPanel'
 
-const ReaderShell = dynamic(
-  () => import('@/components/reader/ReaderShell').then((m) => m.ReaderShell),
-  {
-    ssr: false,
-    loading: () => (
-      <div className="flex items-center justify-center min-h-[400px]">
-        <div className="text-center">
-          <div className="inline-block animate-spin rounded-full h-10 w-10 border-2 border-blue-600 border-r-transparent mb-4" />
-          <p className="text-slate-600 dark:text-slate-400 font-semibold">Đang tải trình đọc sách...</p>
-        </div>
-      </div>
-    ),
-  }
-)
-
 const ONBOARDING_STORAGE_KEY = 'meded_reader_onboarding_seen'
+const STUDIO_W_KEY = 'meded_reader_studio_width_px'
+const STUDIO_W_DEFAULT = 400
+const STUDIO_W_MIN = 280
+const STUDIO_W_MAX = 640
 
 export default function StudentReadPage() {
   const params = useParams()
@@ -34,7 +29,24 @@ export default function StudentReadPage() {
   const [showOnboarding, setShowOnboarding] = useState(false)
   const [showModeHelp, setShowModeHelp] = useState(false)
   const [studioCollapsed, setStudioCollapsed] = useState(false)
+  const [studioWidthPx, setStudioWidthPx] = useState(STUDIO_W_DEFAULT)
+  const [bookTitle, setBookTitle] = useState<string | null>(null)
   const [selectedTextForStudio, setSelectedTextForStudio] = useState('')
+  const [studioCacheStatus, setStudioCacheStatus] = useState<{ flashcard: boolean; quiz: boolean }>({
+    flashcard: false,
+    quiz: false,
+  })
+  useEffect(() => {
+    try {
+      const w = typeof window !== 'undefined' && localStorage.getItem(STUDIO_W_KEY)
+      if (w) {
+        const n = parseInt(w, 10)
+        if (Number.isFinite(n)) setStudioWidthPx(Math.min(STUDIO_W_MAX, Math.max(STUDIO_W_MIN, n)))
+      }
+    } catch {
+      /* ignore */
+    }
+  }, [])
 
   useEffect(() => {
     const token = getAuthToken()
@@ -55,13 +67,30 @@ export default function StudentReadPage() {
     } catch {
       setShowOnboarding(false)
     }
+
+    getBook(bookId)
+      .then((b) => setBookTitle(b.title || null))
+      .catch(() => setBookTitle(null))
+
+    void prefetchStudio(bookId).catch(() => {})
+    const poll = () => {
+      getStudioCacheStatus(bookId)
+        .then((s) => setStudioCacheStatus({ flashcard: s.flashcard.ready, quiz: s.quiz.ready }))
+        .catch(() => {})
+    }
+    poll()
+    const id = window.setInterval(poll, 8000)
+
     setReady(true)
+    return () => window.clearInterval(id)
   }, [bookId, router])
 
   const dismissOnboarding = useCallback(() => {
     try {
       if (typeof window !== 'undefined') localStorage.setItem(ONBOARDING_STORAGE_KEY, '1')
-    } catch {}
+    } catch {
+      /* ignore */
+    }
     setShowOnboarding(false)
     setShowModeHelp(false)
   }, [])
@@ -81,7 +110,7 @@ export default function StudentReadPage() {
         progressTimeoutRef.current = null
       }, 1500)
     },
-    [bookId]
+    [bookId],
   )
 
   useEffect(() => {
@@ -89,6 +118,30 @@ export default function StudentReadPage() {
       if (progressTimeoutRef.current) clearTimeout(progressTimeoutRef.current)
     }
   }, [])
+
+  const beginResize = useCallback((e: React.MouseEvent) => {
+    e.preventDefault()
+    const startX = e.clientX
+    const startW = studioWidthPx
+    const onMove = (ev: MouseEvent) => {
+      const delta = startX - ev.clientX
+      setStudioWidthPx(Math.min(STUDIO_W_MAX, Math.max(STUDIO_W_MIN, startW + delta)))
+    }
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+      setStudioWidthPx((w) => {
+        try {
+          localStorage.setItem(STUDIO_W_KEY, String(w))
+        } catch {
+          /* ignore */
+        }
+        return w
+      })
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }, [studioWidthPx])
 
   if (!ready) {
     return (
@@ -117,34 +170,41 @@ export default function StudentReadPage() {
 
   const token = getAuthToken()
   const pdfSrc = token ? `/api/student/books/${bookId}/v?token=${encodeURIComponent(token)}` : null
+  const titleShort =
+    bookTitle && bookTitle.length > 56 ? `${bookTitle.slice(0, 54)}…` : bookTitle || `Sách #${bookId}`
 
   return (
     <DashboardLayout>
-      <div className="flex flex-col h-[calc(100vh-4rem)]">
-        <div className="flex items-center justify-between px-4 py-3 bg-white dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 shrink-0">
+      <div className="flex flex-col h-[calc(100vh-4rem)] bg-slate-50 dark:bg-slate-950">
+        <header className="shrink-0 flex items-center gap-3 px-3 sm:px-4 py-2.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shadow-sm">
           <Link
             href="/student/my-books"
-            className="flex items-center gap-2 text-slate-600 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 font-semibold text-sm"
+            className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 font-semibold text-sm shrink-0"
           >
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
             </svg>
-            Quay lại Sách của tôi
+            <span className="hidden sm:inline">Sách của tôi</span>
           </Link>
+          <div className="h-6 w-px bg-slate-200 dark:bg-slate-700 shrink-0" aria-hidden />
+          <h1 className="flex-1 min-w-0 text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 truncate">
+            {titleShort}
+          </h1>
           <button
             type="button"
             onClick={() => setStudioCollapsed((prev) => !prev)}
-            className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-600 text-sm font-semibold transition-colors"
+            className="shrink-0 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700 text-xs sm:text-sm font-semibold transition-colors"
           >
-            {studioCollapsed ? 'Mở công cụ học' : 'Ẩn công cụ học'}
+            {studioCollapsed ? 'Mở công cụ' : 'Ẩn panel'}
           </button>
-        </div>
-        <div className="flex-1 min-h-0 flex gap-3 p-3 bg-slate-100 dark:bg-slate-900/50">
-          <div className="flex-1 min-w-0 relative rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+        </header>
+
+        <div className="flex-1 min-h-0 flex gap-0 p-2 sm:p-3">
+          <div className="flex-1 min-w-0 relative rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 shadow-inner">
             {pdfSrc ? (
               <ReaderShell
                 src={pdfSrc}
-                className="h-full"
+                className="h-full bg-slate-100 dark:bg-slate-900"
                 onStateChange={handleReaderStateChange}
                 onOpenHelp={openModeHelp}
               />
@@ -192,13 +252,38 @@ export default function StudentReadPage() {
             )}
           </div>
 
+          {!studioCollapsed && (
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Kéo để chỉnh độ rộng panel công cụ"
+              onMouseDown={beginResize}
+              className="w-2 shrink-0 cursor-col-resize flex items-center justify-center rounded-md mx-0.5 hover:bg-blue-200/70 dark:hover:bg-blue-900/40 bg-slate-200/60 dark:bg-slate-800/80 transition-colors select-none"
+            >
+              <span className="text-slate-400 dark:text-slate-500 text-xs font-bold leading-none">⋮</span>
+            </div>
+          )}
+
           <StudioPanel
             bookId={bookId}
             sourceText={selectedTextForStudio}
             collapsed={studioCollapsed}
             onToggleCollapsed={() => setStudioCollapsed((prev) => !prev)}
+            widthPx={studioWidthPx}
+            cacheStatus={studioCacheStatus}
           />
         </div>
+
+        {studioCollapsed && (
+          <button
+            type="button"
+            onClick={() => setStudioCollapsed(false)}
+            className="fixed z-40 bottom-6 right-4 sm:right-6 flex items-center gap-2 pl-4 pr-5 py-3 rounded-full bg-blue-600 text-white text-sm font-bold shadow-lg shadow-blue-600/30 hover:bg-blue-700 transition-colors"
+          >
+            <span aria-hidden>✨</span>
+            Công cụ học
+          </button>
+        )}
       </div>
     </DashboardLayout>
   )
